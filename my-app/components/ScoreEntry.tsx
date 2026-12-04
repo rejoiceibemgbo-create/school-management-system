@@ -507,7 +507,7 @@ export default function ScoreEntry({ currentUser }: ScoreEntryProps) {
             <select
               value={selectedClass}
               onChange={e => setSelectedClass(e.target.value)}
-              disabled={availableClasses.length === 0}
+              disabled={false}
               className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 font-semibold focus:ring-2 focus:ring-indigo-500 focus:outline-hidden disabled:bg-slate-100 disabled:cursor-not-allowed"
             >
               {availableClasses.map(c => (
