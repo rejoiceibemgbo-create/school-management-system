@@ -1,8 +1,45 @@
 
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import { verifySessionToken } from '@/lib/auth-session';
 
 const SCHOOL_ID = 'sch_happy_home';
+
+const VIEW_ROLES = [
+  'super_admin',
+  'school_admin',
+  'head_teacher',
+];
+
+const MANAGE_ROLES = [
+  'super_admin',
+  'school_admin',
+];
+
+async function getAuthenticatedUser(request: NextRequest) {
+  const token = request.cookies.get('school_session')?.value;
+
+  if (!token) return null;
+
+  const session = verifySessionToken(token);
+
+  if (!session || session.schoolId !== SCHOOL_ID) {
+    return null;
+  }
+
+  const { data: user, error } = await supabase
+    .from('users')
+    .select('id, school_id, status, role, full_name')
+    .eq('id', session.userId)
+    .eq('school_id', SCHOOL_ID)
+    .maybeSingle();
+
+  if (error || !user || user.status !== 'active') {
+    return null;
+  }
+
+  return user;
+}
 
 function mapSchool(school: any) {
   if (!school) return null;
@@ -30,8 +67,18 @@ function mapGradingScale(item: any) {
   };
 }
 
-export async function GET() {
+// GET: Only administrators and the Head Teacher can view settings.
+export async function GET(request: NextRequest) {
   try {
+    const user = await getAuthenticatedUser(request);
+
+    if (!user || !VIEW_ROLES.includes(user.role)) {
+      return NextResponse.json(
+        { error: 'Unauthorized. Please log in.' },
+        { status: 401 }
+      );
+    }
+
     const [
       schoolRes,
       gradingRes,
@@ -42,19 +89,48 @@ export async function GET() {
       scoresRes,
       usersRes,
     ] = await Promise.all([
-      supabase.from('schools').select('*').eq('id', SCHOOL_ID).maybeSingle(),
-      supabase.from('grading_scale').select('*').order('min_score'),
+      supabase
+        .from('schools')
+        .select('*')
+        .eq('id', SCHOOL_ID)
+        .maybeSingle(),
+
+      supabase
+        .from('grading_scale')
+        .select('*')
+        .order('min_score'),
+
       supabase
         .from('audit_logs')
         .select('*')
         .eq('school_id', SCHOOL_ID)
         .order('created_at', { ascending: false })
         .limit(50),
-      supabase.from('students').select('id', { count: 'exact', head: true }).eq('school_id', SCHOOL_ID),
-      supabase.from('classes').select('id', { count: 'exact', head: true }).eq('school_id', SCHOOL_ID),
-      supabase.from('subjects').select('id', { count: 'exact', head: true }).eq('school_id', SCHOOL_ID),
-      supabase.from('scores').select('id', { count: 'exact', head: true }).eq('school_id', SCHOOL_ID),
-      supabase.from('users').select('id', { count: 'exact', head: true }).eq('school_id', SCHOOL_ID),
+
+      supabase
+        .from('students')
+        .select('id', { count: 'exact', head: true })
+        .eq('school_id', SCHOOL_ID),
+
+      supabase
+        .from('classes')
+        .select('id', { count: 'exact', head: true })
+        .eq('school_id', SCHOOL_ID),
+
+      supabase
+        .from('subjects')
+        .select('id', { count: 'exact', head: true })
+        .eq('school_id', SCHOOL_ID),
+
+      supabase
+        .from('scores')
+        .select('id', { count: 'exact', head: true })
+        .eq('school_id', SCHOOL_ID),
+
+      supabase
+        .from('users')
+        .select('id', { count: 'exact', head: true })
+        .eq('school_id', SCHOOL_ID),
     ]);
 
     if (schoolRes.error) throw schoolRes.error;
@@ -68,7 +144,9 @@ export async function GET() {
 
     return NextResponse.json({
       school: mapSchool(schoolRes.data),
+
       gradingScale: (gradingRes.data || []).map(mapGradingScale),
+
       auditLogs: (auditRes.data || []).map((log) => ({
         id: log.id,
         schoolId: log.school_id,
@@ -80,6 +158,7 @@ export async function GET() {
         details: log.details,
         createdAt: log.created_at,
       })),
+
       stats: {
         totalStudents: studentsRes.count || 0,
         totalClasses: classesRes.count || 0,
@@ -90,6 +169,7 @@ export async function GET() {
     });
   } catch (error) {
     console.error('Fetch settings error:', error);
+
     return NextResponse.json(
       { error: 'Failed to fetch settings' },
       { status: 500 }
@@ -97,8 +177,25 @@ export async function GET() {
   }
 }
 
-export async function PUT(request: Request) {
+// PUT: Only School Admin and Super Admin can change settings.
+export async function PUT(request: NextRequest) {
   try {
+    const user = await getAuthenticatedUser(request);
+
+    if (!user) {
+      return NextResponse.json(
+        { error: 'Unauthorized. Please log in.' },
+        { status: 401 }
+      );
+    }
+
+    if (!MANAGE_ROLES.includes(user.role)) {
+      return NextResponse.json(
+        { error: 'You do not have permission to change school settings.' },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const { section } = body;
 
@@ -123,15 +220,21 @@ export async function PUT(request: Request) {
 
       if (error) throw error;
 
-      await supabase.from('audit_logs').insert({
-        school_id: SCHOOL_ID,
-        user_id: null,
-        user_name: 'Administrator',
-        action: 'UPDATE_SCHOOL_SETTINGS',
-        entity_type: 'school',
-        entity_id: SCHOOL_ID,
-        details: 'Updated school branding and contact profile',
-      });
+      const { error: auditError } = await supabase
+        .from('audit_logs')
+        .insert({
+          school_id: SCHOOL_ID,
+          user_id: user.id,
+          user_name: user.full_name || 'Administrator',
+          action: 'UPDATE_SCHOOL_SETTINGS',
+          entity_type: 'school',
+          entity_id: SCHOOL_ID,
+          details: 'Updated school branding and contact profile',
+        });
+
+      if (auditError) {
+        console.error('School settings audit error:', auditError);
+      }
 
       return NextResponse.json({
         success: true,
@@ -140,7 +243,7 @@ export async function PUT(request: Request) {
     }
 
     if (section === 'grading_scale') {
-      if (!Array.isArray(body.gradingScale)) {
+      if (!Array.isArray(body.gradingScale) || body.gradingScale.length === 0) {
         return NextResponse.json(
           { error: 'Invalid grading scale data' },
           { status: 400 }
@@ -155,6 +258,24 @@ export async function PUT(request: Request) {
         remark: item.remark,
       }));
 
+      const invalidRow = gradingRows.some((item: any) =>
+        !item.id ||
+        !Number.isFinite(item.min_score) ||
+        !Number.isFinite(item.max_score) ||
+        item.min_score < 0 ||
+        item.max_score > 100 ||
+        item.min_score > item.max_score ||
+        !item.grade ||
+        !item.remark
+      );
+
+      if (invalidRow) {
+        return NextResponse.json(
+          { error: 'Please provide valid grading scale values.' },
+          { status: 400 }
+        );
+      }
+
       const { error: saveError } = await supabase
         .from('grading_scale')
         .upsert(gradingRows, { onConflict: 'id' });
@@ -168,15 +289,21 @@ export async function PUT(request: Request) {
 
       if (error) throw error;
 
-      await supabase.from('audit_logs').insert({
-        school_id: SCHOOL_ID,
-        user_id: null,
-        user_name: 'Administrator',
-        action: 'UPDATE_GRADING_SCALE',
-        entity_type: 'grading',
-        entity_id: null,
-        details: 'Updated academic grading scale',
-      });
+      const { error: auditError } = await supabase
+        .from('audit_logs')
+        .insert({
+          school_id: SCHOOL_ID,
+          user_id: user.id,
+          user_name: user.full_name || 'Administrator',
+          action: 'UPDATE_GRADING_SCALE',
+          entity_type: 'grading',
+          entity_id: null,
+          details: 'Updated academic grading scale',
+        });
+
+      if (auditError) {
+        console.error('Grading scale audit error:', auditError);
+      }
 
       return NextResponse.json({
         success: true,
@@ -190,6 +317,7 @@ export async function PUT(request: Request) {
     );
   } catch (error) {
     console.error('Update settings error:', error);
+
     return NextResponse.json(
       { error: 'Failed to update settings' },
       { status: 500 }
@@ -197,8 +325,25 @@ export async function PUT(request: Request) {
   }
 }
 
-export async function POST(request: Request) {
+// POST: Only School Admin and Super Admin can perform backup operations.
+export async function POST(request: NextRequest) {
   try {
+    const user = await getAuthenticatedUser(request);
+
+    if (!user) {
+      return NextResponse.json(
+        { error: 'Unauthorized. Please log in.' },
+        { status: 401 }
+      );
+    }
+
+    if (!MANAGE_ROLES.includes(user.role)) {
+      return NextResponse.json(
+        { error: 'You do not have permission to perform backup operations.' },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const { action } = body;
 
@@ -207,6 +352,7 @@ export async function POST(request: Request) {
         'schools',
         'users',
         'classes',
+        'teacher_class_assignments',
         'subjects',
         'academic_sessions',
         'academic_terms',
@@ -218,6 +364,7 @@ export async function POST(request: Request) {
         'grading_scale',
         'result_approvals',
         'audit_logs',
+        'staff_audit_logs',
       ];
 
       const backupData: Record<string, any[]> = {};
@@ -228,6 +375,7 @@ export async function POST(request: Request) {
           .select('*');
 
         if (error) throw error;
+
         backupData[table] = data || [];
       }
 
@@ -262,6 +410,7 @@ export async function POST(request: Request) {
     );
   } catch (error) {
     console.error('Settings request error:', error);
+
     return NextResponse.json(
       { error: 'Failed to process request' },
       { status: 500 }

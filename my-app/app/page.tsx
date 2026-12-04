@@ -16,6 +16,7 @@ import BroadsheetView from '@/components/BroadsheetView';
 import ReportCardView from '@/components/ReportCardView';
 import ResultManagementView from '@/components/ResultManagementView';
 import SettingsView from '@/components/SettingsView';
+import StaffManagement from '@/components/StaffManagement';
 import PasswordModal from '@/components/PasswordModal';
 import LoginView from '@/components/LoginView';
 import { User, School, AcademicSession, AcademicTerm } from '@/lib/types';
@@ -213,6 +214,10 @@ export default function Home() {
 
           {currentTab === 'settings' && (
             <SettingsView onSchoolUpdated={loadInitialData} />
+          )}
+
+          {currentTab === 'staff' && currentUser.role === 'school_admin' && (
+            <StaffManagement currentUser={currentUser} />
           )}
         </main>
       </div>

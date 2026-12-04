@@ -1,18 +1,157 @@
 
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import { verifySessionToken } from '@/lib/auth-session';
 
 const SCHOOL_ID = 'sch_happy_home';
 
+const VIEW_ROLES = [
+  'super_admin',
+  'school_admin',
+  'head_teacher',
+  'class_teacher',
+];
+
 type Row = Record<string, any>;
 
-export async function GET(request: Request) {
+async function getAuthenticatedUser(request: NextRequest) {
+  const token = request.cookies.get('school_session')?.value;
+
+  if (!token) return null;
+
+  const session = await verifySessionToken(token);
+
+  if (!session?.userId || session.schoolId !== SCHOOL_ID) {
+    return null;
+  }
+
+  const { data: user, error } = await supabase
+    .from('users')
+    .select('id, full_name, role, status, school_id, assigned_class_id')
+    .eq('id', session.userId)
+    .eq('school_id', SCHOOL_ID)
+    .eq('status', 'active')
+    .maybeSingle();
+
+  if (error || !user) return null;
+
+  return user;
+}
+
+async function getTeacherClassIds(user: {
+  id: string;
+  assigned_class_id?: string | null;
+}) {
+  const { data: assignments, error } = await supabase
+    .from('teacher_class_assignments')
+    .select('class_id')
+    .eq('school_id', SCHOOL_ID)
+    .eq('teacher_id', user.id);
+
+  if (error) throw error;
+
+  const assignedIds = (assignments || [])
+    .map((item) => item.class_id)
+    .filter(
+      (id): id is string =>
+        typeof id === 'string' && id.length > 0
+    );
+
+  if (assignedIds.length > 0) {
+    return [...new Set(assignedIds)];
+  }
+
+  // Support older single-class assignments.
+  if (user.assigned_class_id) {
+    const { error: insertError } = await supabase
+      .from('teacher_class_assignments')
+      .upsert(
+        {
+          school_id: SCHOOL_ID,
+          teacher_id: user.id,
+          class_id: user.assigned_class_id,
+        },
+        { onConflict: 'school_id,teacher_id,class_id' }
+      );
+
+    if (insertError) throw insertError;
+
+    return [user.assigned_class_id];
+  }
+
+  // Support older class records.
+  const { data: legacyClasses, error: legacyError } = await supabase
+    .from('classes')
+    .select('id')
+    .eq('school_id', SCHOOL_ID)
+    .eq('class_teacher_id', user.id);
+
+  if (legacyError) throw legacyError;
+
+  const legacyIds = (legacyClasses || []).map((item) => item.id);
+
+  if (legacyIds.length > 0) {
+    const legacyAssignments = legacyIds.map((classId) => ({
+      school_id: SCHOOL_ID,
+      teacher_id: user.id,
+      class_id: classId,
+    }));
+
+    const { error: insertError } = await supabase
+      .from('teacher_class_assignments')
+      .upsert(legacyAssignments, {
+        onConflict: 'school_id,teacher_id,class_id',
+      });
+
+    if (insertError) throw insertError;
+  }
+
+  return legacyIds;
+}
+
+export async function GET(request: NextRequest) {
   try {
+    // 1. Authenticate the user.
+    const user = await getAuthenticatedUser(request);
+
+    if (!user) {
+      return NextResponse.json(
+        { error: 'Unauthorized. Please log in again.' },
+        { status: 401 }
+      );
+    }
+
+    if (!VIEW_ROLES.includes(user.role)) {
+      return NextResponse.json(
+        { error: 'You do not have permission to view the dashboard.' },
+        { status: 403 }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
     const sessionId = searchParams.get('sessionId');
     const termId = searchParams.get('termId');
     const classId = searchParams.get('classId');
 
+    // 2. Determine which classes the user is allowed to view.
+    let allowedClassIds: string[] | null = null;
+
+    if (user.role === 'class_teacher') {
+      allowedClassIds = await getTeacherClassIds(user);
+
+      if (
+        classId &&
+        classId !== 'all' &&
+        !allowedClassIds.includes(classId)
+      ) {
+        return NextResponse.json(
+          { error: 'You are not assigned to this class.' },
+          { status: 403 }
+        );
+      }
+    }
+
+    // 3. Fetch school data.
     const [
       sessionsRes,
       termsRes,
@@ -81,13 +220,58 @@ export async function GET(request: Request) {
 
     const sessions: Row[] = sessionsRes.data || [];
     const terms: Row[] = termsRes.data || [];
-    const students: Row[] = studentsRes.data || [];
-    const classes: Row[] = classesRes.data || [];
-    const users: Row[] = usersRes.data || [];
+    const allStudents: Row[] = studentsRes.data || [];
+    const allClasses: Row[] = classesRes.data || [];
+    const allUsers: Row[] = usersRes.data || [];
     const subjects: Row[] = subjectsRes.data || [];
     const allScores: Row[] = scoresRes.data || [];
     const allAttendance: Row[] = attendanceRes.data || [];
 
+    // 4. Restrict all class-related dashboard data.
+    let classes = allClasses;
+    let students = allStudents;
+    let users = allUsers;
+    let visibleScores = allScores;
+    let visibleAttendance = allAttendance;
+
+    if (allowedClassIds !== null) {
+      classes = classes.filter((cls) =>
+        allowedClassIds!.includes(cls.id)
+      );
+
+      students = students.filter((student) =>
+        allowedClassIds!.includes(student.class_id)
+      );
+
+      visibleScores = visibleScores.filter((score) =>
+        allowedClassIds!.includes(score.class_id)
+      );
+
+      visibleAttendance = visibleAttendance.filter((record) =>
+        allowedClassIds!.includes(record.class_id)
+      );
+
+      // Do not expose the school-wide staff count to class teachers.
+      users = users.filter((item) => item.id === user.id);
+    }
+
+    if (classId && classId !== 'all') {
+      classes = classes.filter((cls) => cls.id === classId);
+
+      students = students.filter(
+        (student) => student.class_id === classId
+      );
+
+      visibleScores = visibleScores.filter(
+        (score) => score.class_id === classId
+      );
+
+      visibleAttendance = visibleAttendance.filter(
+        (record) => record.class_id === classId
+      );
+    }
+
+    // 5. Determine active session and term.
     const activeSession = sessionId
       ? sessions.find((s) => s.id === sessionId)
       : sessions.find((s) => s.is_current) || sessions[0];
@@ -99,50 +283,37 @@ export async function GET(request: Request) {
     const currentSessionId = activeSession?.id || '';
     const currentTermId = activeTerm?.id || '';
 
-    // Students
-    let relevantStudents = students;
+    // 6. Student statistics.
+    const totalStudents = students.length;
 
-    if (classId && classId !== 'all') {
-      relevantStudents = relevantStudents.filter(
-        (student) => student.class_id === classId
-      );
-    }
-
-    const totalStudents = relevantStudents.length;
-    const totalActiveStudents = relevantStudents.filter(
+    const totalActiveStudents = students.filter(
       (student) => student.status === 'active'
     ).length;
 
-    // Classes, teachers and subjects
     const totalClasses = classes.length;
+
     const totalTeachers = users.filter(
-      (user) => String(user.role || '').includes('teacher')
+      (item) => String(item.role || '').includes('teacher')
     ).length;
+
     const totalSubjects = subjects.length;
 
-    // Scores for selected session and term
-    let sessionScores = allScores.filter(
+    // 7. Scores for selected session and term.
+    const sessionScores = visibleScores.filter(
       (score) => score.session_id === currentSessionId
     );
 
-    let filteredScores = sessionScores.filter(
+    const filteredScores = sessionScores.filter(
       (score) => score.term_id === currentTermId
     );
 
-    if (classId && classId !== 'all') {
-      filteredScores = filteredScores.filter(
-        (score) => score.class_id === classId
-      );
-    }
-
-    // Students with results
     const studentsWithScoreIds = new Set(
       filteredScores.map((score) => score.student_id)
     );
 
     const studentsWithCompletedResults = studentsWithScoreIds.size;
 
-    // Average and pass rate
+    // 8. Overall average and pass rate.
     let overallAverage = 0;
     let overallPassRate = 0;
 
@@ -165,7 +336,7 @@ export async function GET(request: Request) {
       );
     }
 
-    // Chart 1: Student population by class
+    // 9. Chart 1: Student population by class.
     const populationByClass = classes.map((cls) => ({
       className: cls.name,
       count: students.filter(
@@ -175,7 +346,7 @@ export async function GET(request: Request) {
       ).length,
     }));
 
-    // Chart 2: Performance by subject
+    // 10. Chart 2: Performance by subject.
     const performanceBySubject = subjects.map((subject) => {
       const subScores = filteredScores.filter(
         (score) => score.subject_id === subject.id
@@ -201,7 +372,7 @@ export async function GET(request: Request) {
       };
     });
 
-    // Chart 3: Performance by class
+    // 11. Chart 3: Performance by class.
     const performanceByClass = classes.map((cls) => {
       const classScores = sessionScores.filter(
         (score) =>
@@ -227,7 +398,7 @@ export async function GET(request: Request) {
       };
     });
 
-    // Chart 4: Grade distribution
+    // 12. Chart 4: Grade distribution.
     const gradeDistribution: Record<string, number> = {
       A: 0,
       B: 0,
@@ -246,19 +417,13 @@ export async function GET(request: Request) {
       }
     }
 
-    // Chart 5: Performance across terms
+    // 13. Chart 5: Performance across terms.
     const termlyPerformance = terms
       .filter((term) => term.session_id === currentSessionId)
       .map((term) => {
-        let termScores = sessionScores.filter(
+        const termScores = sessionScores.filter(
           (score) => score.term_id === term.id
         );
-
-        if (classId && classId !== 'all') {
-          termScores = termScores.filter(
-            (score) => score.class_id === classId
-          );
-        }
 
         const avg = termScores.length
           ? Number(
@@ -278,18 +443,12 @@ export async function GET(request: Request) {
         };
       });
 
-    // Attendance statistics
-    let attendanceRecords = allAttendance.filter(
+    // 14. Attendance statistics.
+    const attendanceRecords = visibleAttendance.filter(
       (record) =>
         record.session_id === currentSessionId &&
         record.term_id === currentTermId
     );
-
-    if (classId && classId !== 'all') {
-      attendanceRecords = attendanceRecords.filter(
-        (record) => record.class_id === classId
-      );
-    }
 
     let avgAttendanceRate = 100;
 
@@ -312,7 +471,7 @@ export async function GET(request: Request) {
           : 100;
     }
 
-    // Convert database field names to the format expected by the frontend
+    // 15. Format data for the frontend.
     const formattedSessions = sessions.map((session) => ({
       ...session,
       isCurrent: session.is_current,
@@ -335,6 +494,7 @@ export async function GET(request: Request) {
       capacity: cls.capacity,
     }));
 
+    // 16. Return dashboard data.
     return NextResponse.json({
       kpis: {
         totalStudents,
@@ -370,6 +530,7 @@ export async function GET(request: Request) {
     });
   } catch (error) {
     console.error('Dashboard fetch error:', error);
+
     return NextResponse.json(
       { error: 'Failed to fetch dashboard data' },
       { status: 500 }

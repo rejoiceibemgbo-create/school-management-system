@@ -1,10 +1,144 @@
 
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import { verifySessionToken } from '@/lib/auth-session';
 
 const SCHOOL_ID = 'sch_happy_home';
 
+const ALL_CLASS_ROLES = [
+  'super_admin',
+  'school_admin',
+  'head_teacher',
+];
+
 type Row = Record<string, any>;
+
+type AuthUser = {
+  id: string;
+  school_id: string;
+  full_name: string;
+  role: string;
+  assigned_class_id?: string | null;
+};
+
+async function getAuthenticatedUser(request: NextRequest) {
+  const token = request.cookies.get('school_session')?.value;
+
+  if (!token) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: 'Authentication required. Please log in again.' },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const session = await verifySessionToken(token);
+
+  if (!session?.userId || !session?.schoolId) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: 'Invalid session. Please log in again.' },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const { data: user, error } = await supabase
+    .from('users')
+    .select('id, school_id, full_name, role, status, assigned_class_id')
+    .eq('id', session.userId)
+    .eq('school_id', session.schoolId)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  if (!user || user.status !== 'active') {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: 'Your account is inactive or unavailable.' },
+        { status: 401 }
+      ),
+    };
+  }
+
+  if (user.school_id !== SCHOOL_ID) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: 'You do not have access to this school.' },
+        { status: 403 }
+      ),
+    };
+  }
+
+  return {
+    user: user as AuthUser,
+    error: null,
+  };
+}
+
+async function getTeacherClassIds(user: AuthUser): Promise<string[]> {
+  const { data: assignments, error } = await supabase
+    .from('teacher_class_assignments')
+    .select('class_id')
+    .eq('school_id', SCHOOL_ID)
+    .eq('teacher_id', user.id);
+
+  if (error) throw error;
+
+  const assignedIds = [
+    ...new Set(
+      (assignments || [])
+        .map((item) => item.class_id)
+        .filter(Boolean)
+    ),
+  ];
+
+  if (assignedIds.length > 0) {
+    return assignedIds;
+  }
+
+  // Support teachers who still have the old single-class assignment.
+  if (user.assigned_class_id) {
+    const { error: insertError } = await supabase
+      .from('teacher_class_assignments')
+      .upsert(
+        {
+          school_id: SCHOOL_ID,
+          teacher_id: user.id,
+          class_id: user.assigned_class_id,
+        },
+        { onConflict: 'school_id,teacher_id,class_id' }
+      );
+
+    if (insertError) throw insertError;
+
+    return [user.assigned_class_id];
+  }
+
+  return [];
+}
+
+async function canAccessClass(
+  user: AuthUser,
+  classId: string
+): Promise<boolean> {
+  if (ALL_CLASS_ROLES.includes(user.role)) {
+    return true;
+  }
+
+  if (user.role !== 'class_teacher') {
+    return false;
+  }
+
+  const assignedClassIds = await getTeacherClassIds(user);
+
+  return assignedClassIds.includes(classId);
+}
 
 function mapStudent(student: Row) {
   return {
@@ -78,7 +212,7 @@ function mapConduct(record: Row | undefined) {
   };
 }
 
-// Attendance now uses ONE mark per school day.
+// Attendance uses ONE mark per school day.
 function mapAttendance(record: Row | undefined) {
   if (!record) return undefined;
 
@@ -128,8 +262,27 @@ function mapComment(record: Row | undefined) {
   };
 }
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   try {
+    // Verify the logged-in user.
+    const auth = await getAuthenticatedUser(request);
+
+    if (auth.error || !auth.user) {
+      return auth.error!;
+    }
+
+    const user = auth.user;
+
+    if (
+      !ALL_CLASS_ROLES.includes(user.role) &&
+      user.role !== 'class_teacher'
+    ) {
+      return NextResponse.json(
+        { error: 'You are not permitted to view report cards.' },
+        { status: 403 }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
 
     const studentId = searchParams.get('studentId');
@@ -181,6 +334,28 @@ export async function GET(request: Request) {
       return NextResponse.json(
         { error: 'Student class could not be found' },
         { status: 404 }
+      );
+    }
+
+    // Enforce the teacher's class assignment.
+    const allowed = await canAccessClass(user, targetClassId);
+
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'You do not have access to this class or its report cards.' },
+        { status: 403 }
+      );
+    }
+
+    // If a student was requested, ensure that student belongs
+    // to the selected class.
+    if (
+      selectedStudent &&
+      selectedStudent.class_id !== targetClassId
+    ) {
+      return NextResponse.json(
+        { error: 'This student does not belong to the selected class.' },
+        { status: 403 }
       );
     }
 
@@ -298,17 +473,10 @@ export async function GET(request: Request) {
 
     const students: Row[] = studentsRes.data || [];
 
-    console.log('REPORT CARD STUDENTS:', {
-      targetClassId,
-      studentCount: students.length,
-      students,
-    });
-
+    // Add the requested student only if they belong to this class.
     if (
       selectedStudent &&
-      !students.some(
-        (student) => student.id === selectedStudent!.id
-      )
+      !students.some((student) => student.id === selectedStudent!.id)
     ) {
       students.push(selectedStudent);
     }
@@ -470,8 +638,6 @@ export async function GET(request: Request) {
         }
       : null;
 
-    console.log('SCHOOL LOGO VALUE:', school?.logoUrl);
-
     const responseDetails = {
       school,
       sessionName: sessionRes.data.name || '',
@@ -511,7 +677,10 @@ export async function GET(request: Request) {
     let selectedReportCards = reportCards;
 
     if (selectedIdsParam) {
-      const selectedIds = selectedIdsParam.split(',');
+      const selectedIds = selectedIdsParam
+        .split(',')
+        .filter(Boolean);
+
       selectedReportCards = reportCards.filter((item) =>
         selectedIds.includes(item.student.id)
       );

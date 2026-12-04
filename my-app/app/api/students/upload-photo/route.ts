@@ -4,16 +4,65 @@ import { randomUUID } from 'node:crypto';
 import { supabase } from '@/lib/supabase';
 import { verifySessionToken } from '@/lib/auth-session';
 
-
-
+const SCHOOL_ID = 'sch_happy_home';
 const BUCKET_NAME = 'student-photos';
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB
+const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
 const ALLOWED_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
 };
+
+const ALL_CLASS_ROLES = [
+  'super_admin',
+  'school_admin',
+  'head_teacher',
+];
+
+async function getTeacherClassIds(user: {
+  id: string;
+  assigned_class_id?: string | null;
+}) {
+  const { data: assignments, error } = await supabase
+    .from('teacher_class_assignments')
+    .select('class_id')
+    .eq('school_id', SCHOOL_ID)
+    .eq('teacher_id', user.id);
+
+  if (error) throw error;
+
+  const assignedIds = (assignments || [])
+    .map((item) => item.class_id)
+    .filter(
+      (id): id is string =>
+        typeof id === 'string' && id.length > 0
+    );
+
+  if (assignedIds.length > 0) {
+    return [...new Set(assignedIds)];
+  }
+
+  // Support older staff records with one assigned class.
+  if (user.assigned_class_id) {
+    const { error: insertError } = await supabase
+      .from('teacher_class_assignments')
+      .upsert(
+        {
+          school_id: SCHOOL_ID,
+          teacher_id: user.id,
+          class_id: user.assigned_class_id,
+        },
+        { onConflict: 'school_id,teacher_id,class_id' }
+      );
+
+    if (insertError) throw insertError;
+
+    return [user.assigned_class_id];
+  }
+
+  return [];
+}
 
 export async function POST(request: NextRequest) {
   let uploadedPath: string | null = null;
@@ -29,9 +78,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const session = verifySessionToken(token);
+    const session = await verifySessionToken(token);
 
-    if (!session) {
+    if (!session?.userId || session.schoolId !== SCHOOL_ID) {
       return NextResponse.json(
         { error: 'Your session has expired. Please log in again.' },
         { status: 401 }
@@ -41,9 +90,9 @@ export async function POST(request: NextRequest) {
     // 2. Confirm that the account still exists and is active.
     const { data: user, error: userError } = await supabase
       .from('users')
-      .select('id, school_id, status')
+      .select('id, school_id, status, role, assigned_class_id')
       .eq('id', session.userId)
-      .eq('school_id', session.schoolId)
+      .eq('school_id', SCHOOL_ID)
       .eq('status', 'active')
       .maybeSingle();
 
@@ -51,6 +100,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: 'Your account is not authorized.' },
         { status: 401 }
+      );
+    }
+
+    const allowedRoles = [
+      ...ALL_CLASS_ROLES,
+      'class_teacher',
+    ];
+
+    if (!allowedRoles.includes(user.role)) {
+      return NextResponse.json(
+        { error: 'You do not have permission to upload student photos.' },
+        { status: 403 }
       );
     }
 
@@ -87,24 +148,38 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 5. Confirm that the student belongs to this user's school.
+    // 5. Find the student and their class.
     const { data: student, error: studentError } = await supabase
       .from('students')
-      .select('id')
+      .select('id, class_id')
       .eq('id', studentId)
-      .eq('school_id', session.schoolId)
+      .eq('school_id', SCHOOL_ID)
       .maybeSingle();
 
-    if (studentError || !student) {
+    if (studentError) throw studentError;
+
+    if (!student) {
       return NextResponse.json(
         { error: 'Student not found or access denied.' },
         { status: 404 }
       );
     }
 
-    // 6. Upload the image to the private Supabase bucket.
+    // 6. Restrict class teachers to their assigned classes.
+    if (user.role === 'class_teacher') {
+      const assignedClassIds = await getTeacherClassIds(user);
+
+      if (!student.class_id || !assignedClassIds.includes(student.class_id)) {
+        return NextResponse.json(
+          { error: 'You are not assigned to this student’s class.' },
+          { status: 403 }
+        );
+      }
+    }
+
+    // 7. Upload the image to the private Supabase bucket.
     const filePath =
-      `${session.schoolId}/${studentId}/${randomUUID()}.${extension}`;
+      `${SCHOOL_ID}/${studentId}/${randomUUID()}.${extension}`;
 
     const fileBuffer = Buffer.from(await file.arrayBuffer());
 
@@ -126,7 +201,7 @@ export async function POST(request: NextRequest) {
 
     uploadedPath = filePath;
 
-    // 7. Save the private storage path in the student record.
+    // 8. Save the private storage path in the student record.
     const { data: updatedStudent, error: updateError } = await supabase
       .from('students')
       .update({
@@ -134,19 +209,22 @@ export async function POST(request: NextRequest) {
         updated_at: new Date().toISOString(),
       })
       .eq('id', studentId)
-      .eq('school_id', session.schoolId)
+      .eq('school_id', SCHOOL_ID)
+      .eq('class_id', student.class_id)
       .select('id, photo_url')
       .maybeSingle();
 
     if (updateError || !updatedStudent) {
-      // Remove the uploaded file if saving its path fails.
       await supabase.storage
         .from(BUCKET_NAME)
         .remove([filePath]);
 
       uploadedPath = null;
 
-      console.error('Student photo database update error:', updateError?.message);
+      console.error(
+        'Student photo database update error:',
+        updateError?.message
+      );
 
       return NextResponse.json(
         { error: 'Photo uploaded but could not be saved to the student record.' },

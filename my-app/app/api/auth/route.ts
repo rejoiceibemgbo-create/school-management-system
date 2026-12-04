@@ -35,8 +35,8 @@ async function getAuthenticatedUser(request: NextRequest) {
   return user;
 }
 
-// Remove sensitive database fields before returning a user.
-function createSafeUser(user: any) {
+// Return safe user information, including all assigned classes.
+async function createSafeUser(user: any) {
   const {
     password_hash,
     school_id,
@@ -47,11 +47,31 @@ function createSafeUser(user: any) {
     ...otherFields
   } = user;
 
+  let assignedClassIds: string[] = [];
+
+  if (user.role === 'class_teacher') {
+    const { data: assignments, error } = await supabase
+      .from('teacher_class_assignments')
+      .select('class_id')
+      .eq('school_id', SCHOOL_ID)
+      .eq('teacher_id', user.id);
+
+    if (!error && assignments && assignments.length > 0) {
+      assignedClassIds = assignments
+        .map((item: { class_id: string }) => item.class_id)
+        .filter((id: string) => typeof id === 'string');
+    } else if (assigned_class_id) {
+      // Support older teacher records that use one assigned class.
+      assignedClassIds = [assigned_class_id];
+    }
+  }
+
   return {
     ...otherFields,
     schoolId: school_id,
     fullName: full_name,
-    assignedClassId: assigned_class_id,
+    assignedClassId: assigned_class_id || assignedClassIds[0] || null,
+    assignedClassIds,
     assignedSubjectIds: assigned_subject_ids,
     createdAt: created_at,
   };
@@ -99,7 +119,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({
-      user: createSafeUser(user),
+      user: await createSafeUser(user),
     });
   } catch (error) {
     console.error('Session verification error:', error);
@@ -261,7 +281,7 @@ export async function POST(request: NextRequest) {
       const response = NextResponse.json({
         success: true,
         message: 'Account profile updated successfully.',
-        user: createSafeUser(updatedUser),
+        user: await createSafeUser(updatedUser),
       });
 
       response.cookies.set('school_session', token, {
@@ -330,7 +350,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Handle registrations awaiting approval.
     if (user.status === 'pending') {
       return NextResponse.json(
         {
@@ -341,7 +360,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Handle rejected registrations.
     if (user.status === 'rejected') {
       return NextResponse.json(
         {
@@ -352,7 +370,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Handle inactive accounts.
     if (user.status !== 'active') {
       return NextResponse.json(
         {
@@ -385,7 +402,7 @@ export async function POST(request: NextRequest) {
 
     const response = NextResponse.json({
       success: true,
-      user: createSafeUser(user),
+      user: await createSafeUser(user),
       school: {
         id: school.id,
         name: school.name,

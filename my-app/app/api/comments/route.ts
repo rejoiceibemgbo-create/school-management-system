@@ -1,12 +1,165 @@
 
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import { verifySessionToken } from '@/lib/auth-session';
 
 const SCHOOL_ID = 'sch_happy_home';
 
-export async function GET(request: Request) {
+const ALL_CLASS_ROLES = [
+  'super_admin',
+  'school_admin',
+  'head_teacher',
+];
+
+type AuthUser = {
+  id: string;
+  school_id: string;
+  full_name: string;
+  role: string;
+  assigned_class_id?: string | null;
+};
+
+async function getAuthenticatedUser(request: NextRequest) {
+  const token = request.cookies.get('school_session')?.value;
+
+  if (!token) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: 'Authentication required. Please log in again.' },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const session = await verifySessionToken(token);
+
+  if (!session?.userId || !session?.schoolId) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: 'Invalid session. Please log in again.' },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const { data: user, error } = await supabase
+    .from('users')
+    .select('id, school_id, full_name, role, status, assigned_class_id')
+    .eq('id', session.userId)
+    .eq('school_id', session.schoolId)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  if (!user || user.status !== 'active') {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: 'Your account is inactive or unavailable.' },
+        { status: 401 }
+      ),
+    };
+  }
+
+  if (user.school_id !== SCHOOL_ID) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: 'You do not have access to this school.' },
+        { status: 403 }
+      ),
+    };
+  }
+
+  return {
+    user: user as AuthUser,
+    error: null,
+  };
+}
+
+async function getTeacherClassIds(user: AuthUser): Promise<string[]> {
+  const { data: assignments, error } = await supabase
+    .from('teacher_class_assignments')
+    .select('class_id')
+    .eq('school_id', SCHOOL_ID)
+    .eq('teacher_id', user.id);
+
+  if (error) throw error;
+
+  const assignedIds = [
+    ...new Set(
+      (assignments || [])
+        .map((item) => item.class_id)
+        .filter(Boolean)
+    ),
+  ];
+
+  if (assignedIds.length > 0) {
+    return assignedIds;
+  }
+
+  // Support existing teachers with the old single-class assignment.
+  if (user.assigned_class_id) {
+    const { error: insertError } = await supabase
+      .from('teacher_class_assignments')
+      .upsert(
+        {
+          school_id: SCHOOL_ID,
+          teacher_id: user.id,
+          class_id: user.assigned_class_id,
+        },
+        { onConflict: 'school_id,teacher_id,class_id' }
+      );
+
+    if (insertError) throw insertError;
+
+    return [user.assigned_class_id];
+  }
+
+  return [];
+}
+
+async function canAccessClass(
+  user: AuthUser,
+  classId: string
+): Promise<boolean> {
+  if (ALL_CLASS_ROLES.includes(user.role)) {
+    return true;
+  }
+
+  if (user.role !== 'class_teacher') {
+    return false;
+  }
+
+  const assignedClassIds = await getTeacherClassIds(user);
+
+  return assignedClassIds.includes(classId);
+}
+
+export async function GET(request: NextRequest) {
   try {
+    const auth = await getAuthenticatedUser(request);
+
+    if (auth.error || !auth.user) {
+      return auth.error!;
+    }
+
+    const user = auth.user;
+
+    if (
+      !ALL_CLASS_ROLES.includes(user.role) &&
+      user.role !== 'class_teacher'
+    ) {
+      return NextResponse.json(
+        { error: 'You are not permitted to view report comments.' },
+        { status: 403 }
+      );
+    }
+
     const { searchParams } = new URL(request.url);
+
     const sessionId = searchParams.get('sessionId');
     const termId = searchParams.get('termId');
     const classId = searchParams.get('classId');
@@ -18,6 +171,15 @@ export async function GET(request: Request) {
       );
     }
 
+    const allowed = await canAccessClass(user, classId);
+
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'You do not have access to this class.' },
+        { status: 403 }
+      );
+    }
+
     const [studentsRes, commentsRes] = await Promise.all([
       supabase
         .from('students')
@@ -25,7 +187,7 @@ export async function GET(request: Request) {
         .eq('school_id', SCHOOL_ID)
         .eq('class_id', classId)
         .eq('status', 'active')
-        .order('last_name'),
+        .order('last_name', { ascending: true }),
 
       supabase
         .from('report_comments')
@@ -58,6 +220,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ comments: data });
   } catch (error) {
     console.error('Fetch comments error:', error);
+
     return NextResponse.json(
       { error: 'Failed to fetch comments' },
       { status: 500 }
@@ -65,16 +228,102 @@ export async function GET(request: Request) {
   }
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
+    const auth = await getAuthenticatedUser(request);
+
+    if (auth.error || !auth.user) {
+      return auth.error!;
+    }
+
+    const user = auth.user;
+
+    if (
+      !ALL_CLASS_ROLES.includes(user.role) &&
+      user.role !== 'class_teacher'
+    ) {
+      return NextResponse.json(
+        { error: 'You are not permitted to save report comments.' },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
+
     const { sessionId, termId, classId, comments } = body;
 
-    if (!sessionId || !termId || !classId || !Array.isArray(comments)) {
+    if (
+      !sessionId ||
+      !termId ||
+      !classId ||
+      !Array.isArray(comments)
+    ) {
       return NextResponse.json(
         { error: 'Missing required parameters' },
         { status: 400 }
       );
+    }
+
+    const allowed = await canAccessClass(user, classId);
+
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'You do not have permission to edit comments for this class.' },
+        { status: 403 }
+      );
+    }
+
+    // Confirm that the selected class belongs to this school.
+    const { data: schoolClass, error: classError } = await supabase
+      .from('classes')
+      .select('id')
+      .eq('school_id', SCHOOL_ID)
+      .eq('id', classId)
+      .maybeSingle();
+
+    if (classError) throw classError;
+
+    if (!schoolClass) {
+      return NextResponse.json(
+        { error: 'Class not found.' },
+        { status: 404 }
+      );
+    }
+
+    // Validate that every submitted student belongs to this class.
+    const studentIds: string[] = [
+      ...new Set<string>(
+        comments
+          .map((item: { studentId?: string }) => item.studentId)
+          .filter(
+            (id: string | undefined): id is string =>
+              typeof id === 'string' && id.length > 0
+          )
+      ),
+    ];
+
+    if (studentIds.length > 0) {
+      const { data: validStudents, error: studentsError } = await supabase
+        .from('students')
+        .select('id')
+        .eq('school_id', SCHOOL_ID)
+        .eq('class_id', classId)
+        .in('id', studentIds);
+
+      if (studentsError) throw studentsError;
+
+      const validIds = new Set(
+        (validStudents || []).map((student) => student.id)
+      );
+
+      if (studentIds.some((id) => !validIds.has(id))) {
+        return NextResponse.json(
+          {
+            error: 'One or more students do not belong to the selected class.',
+          },
+          { status: 403 }
+        );
+      }
     }
 
     for (const item of comments) {
@@ -82,7 +331,7 @@ export async function POST(request: Request) {
 
       const { data: existing, error: findError } = await supabase
         .from('report_comments')
-        .select('id')
+        .select('id, head_teacher_comment, promotion_status')
         .eq('school_id', SCHOOL_ID)
         .eq('student_id', item.studentId)
         .eq('session_id', sessionId)
@@ -91,6 +340,8 @@ export async function POST(request: Request) {
 
       if (findError) throw findError;
 
+      const isClassTeacher = user.role === 'class_teacher';
+
       const record = {
         school_id: SCHOOL_ID,
         session_id: sessionId,
@@ -98,30 +349,61 @@ export async function POST(request: Request) {
         class_id: classId,
         student_id: item.studentId,
         class_teacher_comment: item.classTeacherComment || '',
-        head_teacher_comment: item.headTeacherComment || '',
-        promotion_status: item.promotionStatus || 'Promoted',
         updated_at: new Date().toISOString(),
       };
 
       if (existing) {
+        // Class teachers cannot overwrite Head Teacher comments
+        // or promotion decisions.
+        const updateRecord = isClassTeacher
+          ? record
+          : {
+              ...record,
+              head_teacher_comment: item.headTeacherComment || '',
+              promotion_status: item.promotionStatus || 'Promoted',
+            };
+
         const { error } = await supabase
           .from('report_comments')
-          .update(record)
+          .update(updateRecord)
           .eq('id', existing.id)
-          .eq('school_id', SCHOOL_ID);
+          .eq('school_id', SCHOOL_ID)
+          .eq('class_id', classId);
 
         if (error) throw error;
       } else {
+        const newRecord = {
+          id: `cmt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          ...record,
+          head_teacher_comment: isClassTeacher
+            ? ''
+            : item.headTeacherComment || '',
+          promotion_status: isClassTeacher
+            ? 'Promoted'
+            : item.promotionStatus || 'Promoted',
+        };
+
         const { error } = await supabase
           .from('report_comments')
-          .insert({
-            id: `cmt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-            ...record,
-          });
+          .insert(newRecord);
 
         if (error) throw error;
       }
     }
+
+    const { error: auditError } = await supabase
+      .from('audit_logs')
+      .insert({
+        school_id: SCHOOL_ID,
+        user_id: user.id,
+        user_name: user.full_name || 'Staff',
+        action: 'SAVE_COMMENTS',
+        entity_type: 'report_comments',
+        entity_id: classId,
+        details: 'Updated report comments for class students',
+      });
+
+    if (auditError) throw auditError;
 
     return NextResponse.json({
       success: true,
@@ -129,6 +411,7 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error('Save comments error:', error);
+
     return NextResponse.json(
       { error: 'Failed to save comments' },
       { status: 500 }
