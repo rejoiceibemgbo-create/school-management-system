@@ -305,9 +305,8 @@ export async function GET(request: NextRequest) {
         return {
           studentId: student.id,
           admissionNumber: student.admission_number,
-          studentName: `${student.last_name} ${student.first_name} ${
-            student.middle_name || ''
-          }`.trim(),
+          studentName: `${student.last_name} ${student.first_name} ${student.middle_name || ''
+            }`.trim(),
           gender: student.gender,
           scoreId: existingScore?.id || null,
           homework: existingScore?.homework ?? 0,
@@ -557,8 +556,8 @@ export async function POST(request: NextRequest) {
     // Admins can only edit records that already exist.
     const scoresToSave = admin
       ? scores.filter((entry: any) =>
-          existingScoreMap.has(entry.studentId)
-        )
+        existingScoreMap.has(entry.studentId)
+      )
       : scores;
 
     if (scoresToSave.length === 0) {
@@ -623,7 +622,6 @@ export async function POST(request: NextRequest) {
         homework,
         test1,
         test2,
-        ca_total: caTotal,
         exam,
         overall_total: overallTotal,
         grade,
@@ -757,15 +755,13 @@ export async function POST(request: NextRequest) {
         ? 'SUBMIT_SCORES'
         : 'SAVE_SCORES_DRAFT';
 
-    const auditDetails = `${
-      admin
+    const auditDetails = `${admin
         ? 'School Admin edited'
         : status === 'submitted'
           ? 'Submitted'
           : 'Saved draft'
-    } scores for ${savedCount} student(s) in ${
-      savedClass?.name || 'Class'
-    } (${subject?.name || 'Subject'})`;
+      } scores for ${savedCount} student(s) in ${savedClass?.name || 'Class'
+      } (${subject?.name || 'Subject'})`;
 
     const { error: auditError } = await supabase
       .from('audit_logs')
@@ -782,9 +778,9 @@ export async function POST(request: NextRequest) {
         details: auditDetails,
       });
 
-   if (auditError) {
-  console.error('Score audit log failed:', auditError);
-}
+    if (auditError) {
+      console.error('Score audit log failed:', auditError);
+    }
     return NextResponse.json({
       success: true,
       message: `Successfully saved ${savedCount} score records.`,
