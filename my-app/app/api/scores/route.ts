@@ -623,7 +623,6 @@ export async function POST(request: NextRequest) {
         test1,
         test2,
         exam,
-        overall_total: overallTotal,
         grade,
         remark,
         status: recordStatus,
