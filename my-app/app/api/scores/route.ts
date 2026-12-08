@@ -782,8 +782,9 @@ export async function POST(request: NextRequest) {
         details: auditDetails,
       });
 
-    if (auditError) throw auditError;
-
+   if (auditError) {
+  console.error('Score audit log failed:', auditError);
+}
     return NextResponse.json({
       success: true,
       message: `Successfully saved ${savedCount} score records.`,
