@@ -110,8 +110,7 @@ async function getTeacherAssignedClasses(
     assignedClassIds = [user.assigned_class_id];
   }
 
-  // Retain support for older class records that assigned teachers
-  // through the classes.class_teacher_id column.
+  // Retain support for older class records.
   if (assignedClassIds.length === 0) {
     const { data: legacyClasses, error } = await supabase
       .from('classes')
@@ -153,25 +152,32 @@ function isAdmin(user: AuthenticatedUser) {
   );
 }
 
-async function calculateGradeAndRemark(score: number) {
-  const { data, error } = await supabase
-    .from('grading_scale')
-    .select('min_score, max_score, grade, remark');
+// Calculate grades and remarks consistently.
+function calculateGradeAndRemark(score: number) {
+  if (score >= 80) {
+    return { grade: 'A', remark: 'Excellent' };
+  }
 
-  if (error) throw error;
+  if (score >= 70) {
+    return { grade: 'B', remark: 'Very Good' };
+  }
 
-  const matchingGrade = (data || []).find(
-    (item) =>
-      score >= Number(item.min_score) &&
-      score <= Number(item.max_score)
-  );
+  if (score >= 60) {
+    return { grade: 'C', remark: 'Good' };
+  }
 
-  return {
-    grade: matchingGrade?.grade || 'F',
-    remark: matchingGrade?.remark || 'Needs Improvement',
-  };
+  if (score >= 50) {
+    return { grade: 'D', remark: 'Fair' };
+  }
+
+  if (score >= 40) {
+    return { grade: 'E', remark: 'Poor' };
+  }
+
+  return { grade: 'F', remark: 'Very Poor' };
 }
 
+// GET SCORES
 export async function GET(request: NextRequest) {
   try {
     const auth = await getAuthenticatedUser(request);
@@ -302,21 +308,47 @@ export async function GET(request: NextRequest) {
             score.subject_id === subjectId
         );
 
+        const homework = Number(existingScore?.homework ?? 0);
+        const test1 = Number(existingScore?.test1 ?? 0);
+        const test2 = Number(existingScore?.test2 ?? 0);
+        const exam = Number(existingScore?.exam ?? 0);
+
+        // CA = Homework (10) + Test 1 (10) + Test 2 (20).
+        const caTotal = Number(
+          (homework + test1 + test2).toFixed(1)
+        );
+
+        // Overall Total = CA (40) + Exam (60).
+        const overallTotal = Number(
+          (caTotal + exam).toFixed(1)
+        );
+
+        const { grade, remark } = existingScore
+          ? calculateGradeAndRemark(overallTotal)
+          : { grade: '-', remark: '-' };
+
         return {
           studentId: student.id,
           admissionNumber: student.admission_number,
-          studentName: `${student.last_name} ${student.first_name} ${student.middle_name || ''
-            }`.trim(),
+
+          studentName: `${student.last_name} ${student.first_name} ${
+            student.middle_name || ''
+          }`.trim(),
+
           gender: student.gender,
+
           scoreId: existingScore?.id || null,
-          homework: existingScore?.homework ?? 0,
-          test1: existingScore?.test1 ?? 0,
-          test2: existingScore?.test2 ?? 0,
-          caTotal: existingScore?.ca_total ?? 0,
-          exam: existingScore?.exam ?? 0,
-          overallTotal: existingScore?.overall_total ?? 0,
-          grade: existingScore?.grade || '-',
-          remark: existingScore?.remark || '-',
+
+          homework,
+          test1,
+          test2,
+          caTotal,
+          exam,
+          overallTotal,
+
+          grade,
+          remark,
+
           status: existingScore?.status || 'draft',
           hasRecord: !!existingScore,
         };
@@ -330,26 +362,44 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({
-      scores: (scores || []).map((score) => ({
-        id: score.id,
-        schoolId: score.school_id,
-        sessionId: score.session_id,
-        termId: score.term_id,
-        classId: score.class_id,
-        studentId: score.student_id,
-        subjectId: score.subject_id,
-        homework: score.homework,
-        test1: score.test1,
-        test2: score.test2,
-        caTotal: score.ca_total,
-        exam: score.exam,
-        overallTotal: score.overall_total,
-        grade: score.grade,
-        remark: score.remark,
-        status: score.status,
-        teacherId: score.teacher_id,
-        updatedAt: score.updated_at,
-      })),
+      scores: (scores || []).map((score) => {
+        const homework = Number(score.homework ?? 0);
+        const test1 = Number(score.test1 ?? 0);
+        const test2 = Number(score.test2 ?? 0);
+        const exam = Number(score.exam ?? 0);
+
+        const caTotal = Number(
+          (homework + test1 + test2).toFixed(1)
+        );
+
+        const overallTotal = Number(
+          (caTotal + exam).toFixed(1)
+        );
+
+        const { grade, remark } =
+          calculateGradeAndRemark(overallTotal);
+
+        return {
+          id: score.id,
+          schoolId: score.school_id,
+          sessionId: score.session_id,
+          termId: score.term_id,
+          classId: score.class_id,
+          studentId: score.student_id,
+          subjectId: score.subject_id,
+          homework,
+          test1,
+          test2,
+          caTotal,
+          exam,
+          overallTotal,
+          grade,
+          remark,
+          status: score.status,
+          teacherId: score.teacher_id,
+          updatedAt: score.updated_at,
+        };
+      }),
     });
   } catch (error) {
     console.error('Fetch scores error:', error);
@@ -361,6 +411,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
+// SAVE AND SUBMIT SCORES
 export async function POST(request: NextRequest) {
   try {
     const auth = await getAuthenticatedUser(request);
@@ -556,8 +607,8 @@ export async function POST(request: NextRequest) {
     // Admins can only edit records that already exist.
     const scoresToSave = admin
       ? scores.filter((entry: any) =>
-        existingScoreMap.has(entry.studentId)
-      )
+          existingScoreMap.has(entry.studentId)
+        )
       : scores;
 
     if (scoresToSave.length === 0) {
@@ -603,35 +654,34 @@ export async function POST(request: NextRequest) {
         (caTotal + exam).toFixed(1)
       );
 
+      // This function is synchronous, so do not use await.
       const { grade, remark } =
-        await calculateGradeAndRemark(overallTotal);
+        calculateGradeAndRemark(overallTotal);
 
       const recordStatus = admin
         ? existingScore!.status
         : status === 'submitted'
           ? 'submitted'
           : 'draft';
-
-      const scoreRecord = {
-        school_id: user.school_id,
-        session_id: sessionId,
-        term_id: termId,
-        class_id: classId,
-        student_id: studentId,
-        subject_id: subjectId,
-        homework,
-        test1,
-        test2,
-        exam,
-        grade,
-        remark,
-        status: recordStatus,
-        teacher_id: admin
-          ? existingScore!.teacher_id
-          : user.id,
-        updated_at: new Date().toISOString(),
-      };
-
+const scoreRecord = {
+  school_id: user.school_id,
+  session_id: sessionId,
+  term_id: termId,
+  class_id: classId,
+  student_id: studentId,
+  subject_id: subjectId,
+  homework,
+  test1,
+  test2,
+  exam,
+  grade,
+  remark,
+  status: recordStatus,
+  teacher_id: admin
+    ? existingScore!.teacher_id
+    : user.id,
+  updated_at: new Date().toISOString(),
+};
       let saveError;
 
       if (existingScore) {
@@ -754,13 +804,15 @@ export async function POST(request: NextRequest) {
         ? 'SUBMIT_SCORES'
         : 'SAVE_SCORES_DRAFT';
 
-    const auditDetails = `${admin
+    const auditDetails = `${
+      admin
         ? 'School Admin edited'
         : status === 'submitted'
           ? 'Submitted'
           : 'Saved draft'
-      } scores for ${savedCount} student(s) in ${savedClass?.name || 'Class'
-      } (${subject?.name || 'Subject'})`;
+    } scores for ${savedCount} student(s) in ${
+      savedClass?.name || 'Class'
+    } (${subject?.name || 'Subject'})`;
 
     const { error: auditError } = await supabase
       .from('audit_logs')
@@ -780,6 +832,7 @@ export async function POST(request: NextRequest) {
     if (auditError) {
       console.error('Score audit log failed:', auditError);
     }
+
     return NextResponse.json({
       success: true,
       message: `Successfully saved ${savedCount} score records.`,

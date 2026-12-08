@@ -5,12 +5,36 @@ import { verifySessionToken } from '@/lib/auth-session';
 
 const SCHOOL_ID = 'sch_happy_home';
 
+type Row = Record<string, any>;
+
+function calculateOverallGrade(score: number) {
+  if (score >= 80) {
+    return { grade: 'A', remark: 'Excellent' };
+  }
+
+  if (score >= 70) {
+    return { grade: 'B', remark: 'Very Good' };
+  }
+
+  if (score >= 60) {
+    return { grade: 'C', remark: 'Good' };
+  }
+
+  if (score >= 50) {
+    return { grade: 'D', remark: 'Fair' };
+  }
+
+  if (score >= 40) {
+    return { grade: 'E', remark: 'Poor' };
+  }
+
+  return { grade: 'F', remark: 'Very Poor' };
+}
+
 async function getAuthenticatedUser(request: NextRequest) {
   const token = request.cookies.get('school_session')?.value;
 
-  if (!token) {
-    return null;
-  }
+  if (!token) return null;
 
   const session = await verifySessionToken(token);
 
@@ -20,14 +44,15 @@ async function getAuthenticatedUser(request: NextRequest) {
 
   const { data: user, error } = await supabase
     .from('users')
-    .select('id, name, email, role, status, assigned_class_id, school_id')
+    .select('id, email, role, status, assigned_class_id, school_id')
     .eq('id', session.userId)
     .eq('school_id', SCHOOL_ID)
     .eq('status', 'active')
     .maybeSingle();
 
-  if (error || !user) {
-    return null;
+  if (error) {
+    console.error('Broadsheet authentication database error:', error);
+    throw error;
   }
 
   return user;
@@ -43,39 +68,19 @@ async function getTeacherClassIds(user: {
     .eq('school_id', SCHOOL_ID)
     .eq('teacher_id', user.id);
 
-  if (error) {
-    throw error;
-  }
+  if (error) throw error;
 
   const assignedIds = (assignments || [])
     .map((item) => item.class_id)
-    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    .filter((id): id is string => typeof id === 'string');
 
   if (assignedIds.length > 0) {
     return [...new Set(assignedIds)];
   }
 
-  // Support older staff records with a single assigned class.
-  if (user.assigned_class_id) {
-    const { error: insertError } = await supabase
-      .from('teacher_class_assignments')
-      .upsert(
-        {
-          school_id: SCHOOL_ID,
-          teacher_id: user.id,
-          class_id: user.assigned_class_id,
-        },
-        { onConflict: 'school_id,teacher_id,class_id' }
-      );
-
-    if (insertError) {
-      throw insertError;
-    }
-
-    return [user.assigned_class_id];
-  }
-
-  return [];
+  return user.assigned_class_id
+    ? [user.assigned_class_id]
+    : [];
 }
 
 export async function GET(request: NextRequest) {
@@ -104,18 +109,18 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
+
     const sessionId = searchParams.get('sessionId');
     const termId = searchParams.get('termId');
     const classId = searchParams.get('classId');
 
     if (!sessionId || !termId || !classId) {
       return NextResponse.json(
-        { error: 'Missing session, term, or class' },
+        { error: 'Missing session, term, or class.' },
         { status: 400 }
       );
     }
 
-    // Class teachers can only access their assigned classes.
     if (user.role === 'class_teacher') {
       const assignedClassIds = await getTeacherClassIds(user);
 
@@ -190,7 +195,7 @@ export async function GET(request: NextRequest) {
         .order('min_score'),
     ]);
 
-    for (const result of [
+    const results = [
       classRes,
       sessionRes,
       termRes,
@@ -199,15 +204,15 @@ export async function GET(request: NextRequest) {
       studentsRes,
       scoresRes,
       gradingRes,
-    ]) {
-      if (result.error) {
-        throw result.error;
-      }
+    ];
+
+    for (const result of results) {
+      if (result.error) throw result.error;
     }
 
     if (!classRes.data || !sessionRes.data || !termRes.data) {
       return NextResponse.json(
-        { error: 'Class, session, or term not found' },
+        { error: 'Class, session, or term not found.' },
         { status: 404 }
       );
     }
@@ -215,36 +220,37 @@ export async function GET(request: NextRequest) {
     const subjects = (subjectsRes.data || []).map((subject) => ({
       id: subject.id,
       name: subject.name,
-      code: subject.code,
+      code: subject.code || subject.name,
       order: subject.subject_order,
     }));
 
-    const gradingScale = gradingRes.data || [];
+    const students = studentsRes.data || [];
     const scores = scoresRes.data || [];
+    const gradingScale = gradingRes.data || [];
 
-    const rows = (studentsRes.data || []).map((student) => {
+    const rows = students.map((student) => {
       const studentScores = scores.filter(
         (score) => score.student_id === student.id
       );
 
-      const subjectScores = subjects.map((subject) => {
+      const subjectScores: Record<string, number | null> = {};
+
+      subjects.forEach((subject) => {
         const score = studentScores.find(
           (item) => item.subject_id === subject.id
         );
 
-        return {
-          subjectId: subject.id,
-          subjectName: subject.name,
-          caTotal: Number(score?.ca_total || 0),
-          exam: Number(score?.exam || 0),
-          total: Number(score?.overall_total || 0),
-          grade: score?.grade || '',
-          remark: score?.remark || '',
-        };
+        subjectScores[subject.id] =
+          score?.overall_total !== null &&
+          score?.overall_total !== undefined
+            ? Number(score.overall_total)
+            : null;
       });
 
       const recordedScores = studentScores.filter(
-        (score) => score.overall_total !== null
+        (score) =>
+          score.overall_total !== null &&
+          score.overall_total !== undefined
       );
 
       const totalScore = recordedScores.reduce(
@@ -256,23 +262,20 @@ export async function GET(request: NextRequest) {
         ? Number((totalScore / recordedScores.length).toFixed(2))
         : 0;
 
-      const overallGrade = gradingScale.find(
-        (item) =>
-          averageScore >= Number(item.min_score) &&
-          averageScore <= Number(item.max_score)
-      );
+      const overallGrade = calculateOverallGrade(averageScore);
 
       return {
         studentId: student.id,
-        admissionNumber: student.admission_number,
-        studentName: `${student.last_name} ${student.first_name} ${
-          student.middle_name || ''
-        }`.trim(),
+        admissionNumber: student.admission_number || '',
+        studentName: `${student.last_name || ''} ${
+          student.first_name || ''
+        } ${student.middle_name || ''}`.trim(),
+        gender: student.gender || '',
         subjectScores,
         totalScore,
         averageScore,
-        overallGrade: overallGrade?.grade || '',
-        overallRemark: overallGrade?.remark || '',
+        overallGrade: overallGrade.grade,
+        overallRemark: overallGrade.remark,
         passedCount: recordedScores.filter(
           (score) => Number(score.overall_total) >= 40
         ).length,
@@ -284,7 +287,8 @@ export async function GET(request: NextRequest) {
 
     rows.sort(
       (a, b) =>
-        b.averageScore - a.averageScore || b.totalScore - a.totalScore
+        b.averageScore - a.averageScore ||
+        b.totalScore - a.totalScore
     );
 
     let previousAverage: number | null = null;
@@ -311,45 +315,67 @@ export async function GET(request: NextRequest) {
         )
       : 0;
 
+    const passedOverall = rows.filter(
+      (row) => row.averageScore >= 40
+    ).length;
+
+    const statistics = {
+      totalStudents: rows.length,
+      classAverage,
+      highestAverage: rows.length
+        ? Math.max(...rows.map((row) => row.averageScore))
+        : 0,
+      lowestAverage: rows.length
+        ? Math.min(...rows.map((row) => row.averageScore))
+        : 0,
+      passedOverall,
+      failedOverall: rows.length - passedOverall,
+      overallPassRate: rows.length
+        ? Number(((passedOverall / rows.length) * 100).toFixed(2))
+        : 0,
+    };
+
+    const school = schoolRes.data;
+
     return NextResponse.json({
       class: classRes.data,
       session: sessionRes.data,
       term: termRes.data,
 
-      school: schoolRes.data
+      className: classRes.data.name,
+      sessionName: sessionRes.data.name,
+      termName: termRes.data.name,
+
+      school: school
         ? {
-            id: schoolRes.data.id,
-            name: schoolRes.data.name,
-            motto: schoolRes.data.motto,
-            address: schoolRes.data.address,
-            phone: schoolRes.data.phone,
-            email: schoolRes.data.email,
-            logoUrl: schoolRes.data.logo_url,
-            headTeacher: schoolRes.data.head_teacher,
+            id: school.id,
+            name: school.name,
+            motto: school.motto,
+            address: school.address,
+            phone: school.phone,
+            email: school.email,
+            logoUrl: school.logo_url,
+            headTeacher: school.head_teacher,
           }
         : null,
 
       subjects,
       rows: rankedRows,
 
+      statistics,
       stats: {
-        totalStudents: rows.length,
-        classAverage,
-        passedOverall: rows.filter((row) => row.averageScore >= 40).length,
-        failedOverall: rows.filter((row) => row.averageScore < 40).length,
-        highestAverage: rows.length
-          ? Math.max(...rows.map((row) => row.averageScore))
-          : 0,
-        lowestAverage: rows.length
-          ? Math.min(...rows.map((row) => row.averageScore))
-          : 0,
+        totalStudents: statistics.totalStudents,
+        classAverage: statistics.classAverage,
+        highestAverage: statistics.highestAverage,
+        lowestAverage: statistics.lowestAverage,
+        overallPassRate: statistics.overallPassRate,
       },
     });
   } catch (error) {
     console.error('Fetch broadsheet error:', error);
 
     return NextResponse.json(
-      { error: 'Failed to fetch broadsheet' },
+      { error: 'Failed to fetch broadsheet. Please check the server logs.' },
       { status: 500 }
     );
   }

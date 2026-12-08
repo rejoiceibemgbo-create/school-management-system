@@ -102,7 +102,6 @@ async function getTeacherClassIds(user: AuthUser): Promise<string[]> {
     return assignedIds;
   }
 
-  // Support teachers who still have the old single-class assignment.
   if (user.assigned_class_id) {
     const { error: insertError } = await supabase
       .from('teacher_class_assignments')
@@ -212,7 +211,6 @@ function mapConduct(record: Row | undefined) {
   };
 }
 
-// Attendance uses ONE mark per school day.
 function mapAttendance(record: Row | undefined) {
   if (!record) return undefined;
 
@@ -262,9 +260,33 @@ function mapComment(record: Row | undefined) {
   };
 }
 
+// Use the same grading scale as Score Entry.
+function calculateOverallGrade(score: number) {
+  if (score >= 80) {
+    return { grade: 'A', remark: 'Excellent' };
+  }
+
+  if (score >= 70) {
+    return { grade: 'B', remark: 'Very Good' };
+  }
+
+  if (score >= 60) {
+    return { grade: 'C', remark: 'Good' };
+  }
+
+  if (score >= 50) {
+    return { grade: 'D', remark: 'Fair' };
+  }
+
+  if (score >= 40) {
+    return { grade: 'E', remark: 'Poor' };
+  }
+
+  return { grade: 'F', remark: 'Very Poor' };
+}
+
 export async function GET(request: NextRequest) {
   try {
-    // Verify the logged-in user.
     const auth = await getAuthenticatedUser(request);
 
     if (auth.error || !auth.user) {
@@ -337,7 +359,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Enforce the teacher's class assignment.
     const allowed = await canAccessClass(user, targetClassId);
 
     if (!allowed) {
@@ -347,8 +368,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // If a student was requested, ensure that student belongs
-    // to the selected class.
     if (
       selectedStudent &&
       selectedStudent.class_id !== targetClassId
@@ -473,7 +492,6 @@ export async function GET(request: NextRequest) {
 
     const students: Row[] = studentsRes.data || [];
 
-    // Add the requested student only if they belong to this class.
     if (
       selectedStudent &&
       !students.some((student) => student.id === selectedStudent!.id)
@@ -547,11 +565,8 @@ export async function GET(request: NextRequest) {
           )
         : 0;
 
-      const overallGrade = gradingScale.find(
-        (item) =>
-          averageScore >= Number(item.min_score) &&
-          averageScore <= Number(item.max_score)
-      );
+      // Calculate overall grade directly using the school's grading rules.
+      const overallGrade = calculateOverallGrade(averageScore);
 
       const conduct = conductRecords.find(
         (item) => item.student_id === student.id
@@ -575,8 +590,8 @@ export async function GET(request: NextRequest) {
         totalMarksObtained,
         totalPossibleMarks,
         averageScore,
-        overallGrade: overallGrade?.grade || '',
-        overallRemark: overallGrade?.remark || '',
+        overallGrade: overallGrade.grade,
+        overallRemark: overallGrade.remark,
         subjectsPassed: studentScores.filter(
           (score) => score.overallTotal >= 40
         ).length,

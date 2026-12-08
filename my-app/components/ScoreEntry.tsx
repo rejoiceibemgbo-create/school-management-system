@@ -226,15 +226,15 @@ export default function ScoreEntry({ currentUser }: ScoreEntryProps) {
     selectedSubject
   ]);
 
-  const computeGradeAndRemark = (total: number) => {
-    if (total >= 80) return { grade: 'A', remark: 'Excellent' };
-    if (total >= 70) return { grade: 'B', remark: 'Very Good' };
-    if (total >= 60) return { grade: 'C', remark: 'Good' };
-    if (total >= 50) return { grade: 'D', remark: 'Fair' };
-    if (total >= 40) return { grade: 'E', remark: 'Poor' };
+ const computeGradeAndRemark = (total: number) => {
+  if (total >= 80) return { grade: 'A', remark: 'Excellent' };
+  if (total >= 70) return { grade: 'B', remark: 'Very Good' };
+  if (total >= 60) return { grade: 'C', remark: 'Good' };
+  if (total >= 50) return { grade: 'D', remark: 'Fair' };
+  if (total >= 40) return { grade: 'E', remark: 'Poor' };
 
-    return { grade: 'F', remark: 'Very Poor' };
-  };
+  return { grade: 'F', remark: 'Very Poor' };
+};
 
   const handleScoreChange = (
     index: number,

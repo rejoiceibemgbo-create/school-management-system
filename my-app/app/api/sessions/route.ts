@@ -18,15 +18,26 @@ const MANAGE_ROLES = [
   'head_teacher',
 ];
 
+type AuthUser = {
+  id: string;
+  school_id: string;
+  status: string;
+  role: string;
+};
+
 // Verify the user's login and account status.
 async function getAuthenticatedUser(request: NextRequest) {
   const token = request.cookies.get('school_session')?.value;
 
   if (!token) return null;
 
-  const session = verifySessionToken(token);
+  const session = await verifySessionToken(token);
 
-  if (!session || session.schoolId !== SCHOOL_ID) {
+  if (
+    !session?.userId ||
+    !session?.schoolId ||
+    session.schoolId !== SCHOOL_ID
+  ) {
     return null;
   }
 
@@ -34,14 +45,19 @@ async function getAuthenticatedUser(request: NextRequest) {
     .from('users')
     .select('id, school_id, status, role')
     .eq('id', session.userId)
-    .eq('school_id', SCHOOL_ID)
+    .eq('school_id', session.schoolId)
     .maybeSingle();
 
-  if (error || !user || user.status !== 'active') {
+  if (error) {
+    console.error('Session authentication database error:', error);
     return null;
   }
 
-  return user;
+  if (!user || user.status !== 'active') {
+    return null;
+  }
+
+  return user as AuthUser;
 }
 
 // Get all academic session IDs belonging to this school.
@@ -76,7 +92,9 @@ export async function GET(request: NextRequest) {
 
     if (sessionsError) throw sessionsError;
 
-    const sessionIds = (sessionsData || []).map((session) => session.id);
+    const sessionIds = (sessionsData || []).map(
+      (session) => session.id
+    );
 
     let termsData: any[] = [];
 
@@ -114,8 +132,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       sessions,
       terms,
-      currentSession: sessions.find((s) => s.isCurrent) || sessions[0] || null,
-      currentTerm: terms.find((t) => t.isCurrent) || terms[0] || null,
+      currentSession:
+        sessions.find((s) => s.isCurrent) || sessions[0] || null,
+      currentTerm:
+        terms.find((t) => t.isCurrent) || terms[0] || null,
     });
   } catch (error) {
     console.error('Fetch sessions error:', error);
@@ -207,7 +227,11 @@ export async function POST(request: NextRequest) {
 
     if (sessionError) throw sessionError;
 
-    const termNames = ['First Term', 'Second Term', 'Third Term'];
+    const termNames = [
+      'First Term',
+      'Second Term',
+      'Third Term',
+    ];
 
     const createdTerms = termNames.map((name, index) => ({
       id: `term_${index + 1}_${sessionId}`,
