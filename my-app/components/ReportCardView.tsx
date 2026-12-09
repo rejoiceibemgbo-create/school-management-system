@@ -7,7 +7,6 @@ import {
   Download,
   CheckSquare,
   Square,
-  User as UserIcon,
   AlertCircle,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
@@ -367,7 +366,7 @@ export default function ReportCardView() {
       <style jsx global>{`
         @page {
           size: A4 portrait;
-          margin: 5mm;
+          margin: 4mm;
         }
 
         @media print {
@@ -421,9 +420,9 @@ export default function ReportCardView() {
             min-height: 0 !important;
             height: auto !important;
             margin: 0 auto !important;
-            padding: 3mm !important;
+            padding: 2mm !important;
             box-sizing: border-box !important;
-            zoom: 0.78;
+            zoom: 1 !important;
             overflow: visible !important;
             border: none !important;
             border-radius: 0 !important;
@@ -442,50 +441,50 @@ export default function ReportCardView() {
           .single-report-card th,
           .single-report-card td {
             padding: 2px 3px !important;
-            font-size: 8px !important;
-            line-height: 1.15 !important;
+            font-size: 9px !important;
+            line-height: 1.2 !important;
             overflow-wrap: break-word !important;
           }
 
           .single-report-card h1 {
-            font-size: 17px !important;
+            font-size: 19px !important;
             line-height: 1.15 !important;
           }
 
           .single-report-card h4 {
-            font-size: 9px !important;
+            font-size: 10px !important;
           }
 
           .single-report-card p,
           .single-report-card span,
           .single-report-card strong {
-            line-height: 1.2 !important;
+            line-height: 1.25 !important;
           }
 
           .single-report-card .mb-3 {
-            margin-bottom: 6px !important;
+            margin-bottom: 5px !important;
           }
 
           .single-report-card .my-3 {
-            margin-top: 6px !important;
-            margin-bottom: 6px !important;
+            margin-top: 5px !important;
+            margin-bottom: 5px !important;
           }
 
           .single-report-card .p-3 {
-            padding: 6px !important;
+            padding: 5px !important;
           }
 
           .single-report-card .p-2,
           .single-report-card .p-2\\.5 {
-            padding: 5px !important;
+            padding: 4px !important;
           }
 
           .single-report-card .gap-3 {
-            gap: 6px !important;
+            gap: 5px !important;
           }
 
           .single-report-card .gap-4 {
-            gap: 8px !important;
+            gap: 7px !important;
           }
 
           .single-report-card img {
@@ -801,7 +800,7 @@ export default function ReportCardView() {
                       {school?.logoUrl ? (
                         <img
                           src={school.logoUrl}
-                          alt="Logo"
+                          alt="School Logo"
                           className="w-full h-full object-contain"
                         />
                       ) : (
@@ -855,29 +854,20 @@ export default function ReportCardView() {
                     Report
                   </div>
 
-                  {/* 2. Pupil Details Strip */}
+                  {/* 2. Pupil Details - Photograph Removed */}
                   <div className="grid grid-cols-12 gap-2 my-3 p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs">
-                    {/* Student Photo */}
-                    <div className="col-span-3 sm:col-span-2 flex items-center justify-center">
-                      <div className="w-16 h-18 bg-white border border-slate-300 rounded overflow-hidden flex items-center justify-center text-slate-400 font-bold text-sm shadow-2xs">
-                        {student.photoUrl ? (
-                          <img
-                            src={student.photoUrl}
-                            alt="Pupil"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <UserIcon className="w-8 h-8 text-slate-300" />
-                        )}
-                      </div>
-                    </div>
-
                     {/* Pupil Bio */}
-                    <div className="col-span-9 sm:col-span-6 space-y-1">
-                      <p className="text-sm font-bold text-slate-900 uppercase">
-                        {student.lastName} {student.firstName}{' '}
-                        {student.middleName || ''}
-                      </p>
+                    <div className="col-span-7 sm:col-span-8 space-y-1">
+                      <div>
+                        <p className="text-[10px] font-bold text-indigo-800 uppercase tracking-wider">
+                          Student Name:
+                        </p>
+
+                        <p className="text-base font-black text-slate-950 uppercase tracking-wide">
+                          {student.lastName} {student.firstName}{' '}
+                          {student.middleName || ''}
+                        </p>
+                      </div>
 
                       <p className="text-[11px] text-slate-600">
                         Admission No:{' '}
@@ -886,7 +876,7 @@ export default function ReportCardView() {
                         </strong>
                       </p>
 
-                      <div className="flex items-center space-x-3 text-[11px] text-slate-600">
+                      <div className="flex items-center flex-wrap gap-x-3 text-[11px] text-slate-600">
                         <span>
                           Gender: <strong>{student.gender}</strong>
                         </span>
@@ -899,27 +889,27 @@ export default function ReportCardView() {
                     </div>
 
                     {/* Class & Academic Context */}
-                    <div className="col-span-12 sm:col-span-4 bg-white p-2 rounded border border-slate-200 space-y-1 text-[11px]">
-                      <div className="flex justify-between">
+                    <div className="col-span-5 sm:col-span-4 bg-white p-2 rounded border border-slate-200 space-y-1 text-[11px]">
+                      <div className="flex justify-between gap-1">
                         <span className="text-slate-500">
                           Class:
                         </span>
-                        <strong className="text-slate-900">
+                        <strong className="text-slate-900 text-right">
                           {className}
                         </strong>
                       </div>
 
-                      <div className="flex justify-between">
+                      <div className="flex justify-between gap-1">
                         <span className="text-slate-500">
                           Session / Term:
                         </span>
-                        <strong>
+                        <strong className="text-right">
                           {metaInfo.sessionName} &bull;{' '}
                           {metaInfo.termName}
                         </strong>
                       </div>
 
-                      <div className="flex justify-between">
+                      <div className="flex justify-between gap-1">
                         <span className="text-slate-500">
                           Class Size:
                         </span>
