@@ -100,7 +100,6 @@ async function getTeacherClassIds(user: AuthUser): Promise<string[]> {
     return assignedIds;
   }
 
-  // Support existing teachers with the old single-class assignment.
   if (user.assigned_class_id) {
     const { error: insertError } = await supabase
       .from('teacher_class_assignments')
@@ -195,7 +194,8 @@ export async function GET(request: NextRequest) {
         .eq('school_id', SCHOOL_ID)
         .eq('class_id', classId)
         .eq('session_id', sessionId)
-        .eq('term_id', termId),
+        .eq('term_id', termId)
+        .order('updated_at', { ascending: false }),
     ]);
 
     if (studentsRes.error) throw studentsRes.error;
@@ -273,7 +273,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Confirm that the selected class belongs to this school.
     const { data: schoolClass, error: classError } = await supabase
       .from('classes')
       .select('id')
@@ -290,7 +289,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Validate that every submitted student belongs to this class.
     const studentIds: string[] = [
       ...new Set<string>(
         comments
@@ -326,35 +324,32 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const isClassTeacher = user.role === 'class_teacher';
+
     for (const item of comments) {
       if (!item.studentId) continue;
 
-      const { data: existing, error: findError } = await supabase
+      // Fetch all matching records instead of using maybeSingle().
+      // This safely handles students who already have duplicate records.
+      const { data: existingRecords, error: findError } = await supabase
         .from('report_comments')
-        .select('id, head_teacher_comment, promotion_status')
+        .select('id')
         .eq('school_id', SCHOOL_ID)
+        .eq('class_id', classId)
         .eq('student_id', item.studentId)
         .eq('session_id', sessionId)
-        .eq('term_id', termId)
-        .maybeSingle();
+        .eq('term_id', termId);
 
       if (findError) throw findError;
 
-      const isClassTeacher = user.role === 'class_teacher';
-
       const record = {
-        school_id: SCHOOL_ID,
-        session_id: sessionId,
-        term_id: termId,
-        class_id: classId,
-        student_id: item.studentId,
         class_teacher_comment: item.classTeacherComment || '',
         updated_at: new Date().toISOString(),
       };
 
-      if (existing) {
-        // Class teachers cannot overwrite Head Teacher comments
-        // or promotion decisions.
+      if (existingRecords && existingRecords.length > 0) {
+        // Update all matching records to prevent duplicate-record errors.
+        // Class teachers cannot change headmistress comments or promotion.
         const updateRecord = isClassTeacher
           ? record
           : {
@@ -363,34 +358,44 @@ export async function POST(request: NextRequest) {
               promotion_status: item.promotionStatus || 'Promoted',
             };
 
-        const { error } = await supabase
+        const { error: updateError } = await supabase
           .from('report_comments')
           .update(updateRecord)
-          .eq('id', existing.id)
           .eq('school_id', SCHOOL_ID)
-          .eq('class_id', classId);
+          .eq('class_id', classId)
+          .eq('student_id', item.studentId)
+          .eq('session_id', sessionId)
+          .eq('term_id', termId);
 
-        if (error) throw error;
+        if (updateError) throw updateError;
       } else {
         const newRecord = {
           id: `cmt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-          ...record,
+          school_id: SCHOOL_ID,
+          session_id: sessionId,
+          term_id: termId,
+          class_id: classId,
+          student_id: item.studentId,
+          class_teacher_comment: item.classTeacherComment || '',
           head_teacher_comment: isClassTeacher
             ? ''
             : item.headTeacherComment || '',
           promotion_status: isClassTeacher
             ? 'Promoted'
             : item.promotionStatus || 'Promoted',
+          updated_at: new Date().toISOString(),
         };
 
-        const { error } = await supabase
+        const { error: insertError } = await supabase
           .from('report_comments')
           .insert(newRecord);
 
-        if (error) throw error;
+        if (insertError) throw insertError;
       }
     }
 
+    // An audit-log failure should not make a successful comments save
+    // appear to have failed.
     const { error: auditError } = await supabase
       .from('audit_logs')
       .insert({
@@ -403,7 +408,9 @@ export async function POST(request: NextRequest) {
         details: 'Updated report comments for class students',
       });
 
-    if (auditError) throw auditError;
+    if (auditError) {
+      console.error('Comments audit log error:', auditError);
+    }
 
     return NextResponse.json({
       success: true,
@@ -413,7 +420,12 @@ export async function POST(request: NextRequest) {
     console.error('Save comments error:', error);
 
     return NextResponse.json(
-      { error: 'Failed to save comments' },
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Failed to save comments',
+      },
       { status: 500 }
     );
   }
