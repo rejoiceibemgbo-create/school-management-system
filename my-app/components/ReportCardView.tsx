@@ -3,7 +3,6 @@
 
 import { useState, useEffect, useRef } from 'react';
 import {
-  FileText,
   Printer,
   Download,
   CheckSquare,
@@ -115,6 +114,7 @@ export default function ReportCardView() {
       if (data.reportCards) {
         setReportCards(data.reportCards);
         setSchool(data.school || null);
+
         setMetaInfo({
           sessionName: data.sessionName,
           termName: data.termName,
@@ -123,6 +123,7 @@ export default function ReportCardView() {
           totalSchoolDays: data.totalSchoolDays,
           gradingScale: data.gradingScale,
         });
+
         if (data.reportCards.length > 0) {
           if (
             !selectedStudentId ||
@@ -173,11 +174,11 @@ export default function ReportCardView() {
 
       const cardsToRender = singleOnly
         ? reportCards.filter(
-          r => r.student.id === selectedStudentId
-        )
+            r => r.student.id === selectedStudentId
+          )
         : reportCards.filter(
-          r => selectedBulkIds.includes(r.student.id)
-        );
+            r => selectedBulkIds.includes(r.student.id)
+          );
 
       if (cardsToRender.length === 0) {
         alert('No report cards selected.');
@@ -303,18 +304,19 @@ export default function ReportCardView() {
       const targetName =
         singleOnly && cardsToRender[0]
           ? `${cardsToRender[0].student.lastName}_${cardsToRender[0].student.firstName}`
-          : `${classes.find(c => c.id === selectedClass)?.name ||
-          'Class'
-          }_Report_Cards`;
+          : `${
+              classes.find(c => c.id === selectedClass)?.name ||
+              'Class'
+            }_Report_Cards`;
 
       const safeTargetName = targetName.replace(
-        /[<>:"\/\\|?*]/g,
+        /[<>:"/\\|?*]/g,
         '_'
       );
 
       const safeTermName = String(
         metaInfo.termName || 'Term'
-      ).replace(/[<>:"\/\\|?*]/g, '_');
+      ).replace(/[<>:"/\\|?*]/g, '_');
 
       pdf.save(`${safeTargetName}_${safeTermName}.pdf`);
     } catch (err) {
@@ -354,27 +356,165 @@ export default function ReportCardView() {
   const activeReports =
     viewMode === 'single'
       ? reportCards.filter(
-        r => r.student.id === selectedStudentId
-      )
+          r => r.student.id === selectedStudentId
+        )
       : reportCards.filter(
-        r => selectedBulkIds.includes(r.student.id)
-      );
+          r => selectedBulkIds.includes(r.student.id)
+        );
 
   return (
     <div className="space-y-6">
-      {/* Top Filter and Actions Card */}
-      <div className="bg-white rounded-xl shadow-xs border border-slate-200 p-5 no-print">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900 flex items-center space-x-2">
-              <FileText className="w-5 h-5 text-indigo-600" />
-              <span>Official Student Report Cards</span>
-            </h2>
+      <style jsx global>{`
+        @page {
+          size: A4 portrait;
+          margin: 5mm;
+        }
 
-            <p className="text-xs text-slate-500 mt-0.5">
-              School-branded academic report cards with conduct
-              ratings, teacher remarks, signatures, and A4 print
-              layout.
+        @media print {
+          html,
+          body {
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            background: #ffffff !important;
+          }
+
+          body {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+
+          .no-print {
+            display: none !important;
+          }
+
+          .report-card-container {
+            display: block !important;
+            width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            gap: 0 !important;
+          }
+
+          .report-card-container > div {
+            display: block !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+            break-after: page !important;
+            page-break-after: always !important;
+          }
+
+          .report-card-container > div:last-child {
+            break-after: auto !important;
+            page-break-after: auto !important;
+          }
+
+          .single-report-card {
+            display: block !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            min-height: 0 !important;
+            height: auto !important;
+            margin: 0 auto !important;
+            padding: 3mm !important;
+            box-sizing: border-box !important;
+            zoom: 0.78;
+            overflow: visible !important;
+            border: none !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+            transition: none !important;
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+          }
+
+          .single-report-card table {
+            width: 100% !important;
+            table-layout: fixed !important;
+            border-collapse: collapse !important;
+          }
+
+          .single-report-card th,
+          .single-report-card td {
+            padding: 2px 3px !important;
+            font-size: 8px !important;
+            line-height: 1.15 !important;
+            overflow-wrap: break-word !important;
+          }
+
+          .single-report-card h1 {
+            font-size: 17px !important;
+            line-height: 1.15 !important;
+          }
+
+          .single-report-card h4 {
+            font-size: 9px !important;
+          }
+
+          .single-report-card p,
+          .single-report-card span,
+          .single-report-card strong {
+            line-height: 1.2 !important;
+          }
+
+          .single-report-card .mb-3 {
+            margin-bottom: 6px !important;
+          }
+
+          .single-report-card .my-3 {
+            margin-top: 6px !important;
+            margin-bottom: 6px !important;
+          }
+
+          .single-report-card .p-3 {
+            padding: 6px !important;
+          }
+
+          .single-report-card .p-2,
+          .single-report-card .p-2\\.5 {
+            padding: 5px !important;
+          }
+
+          .single-report-card .gap-3 {
+            gap: 6px !important;
+          }
+
+          .single-report-card .gap-4 {
+            gap: 8px !important;
+          }
+
+          .single-report-card img {
+            print-color-adjust: exact !important;
+            -webkit-print-color-adjust: exact !important;
+          }
+
+          .single-report-card .bg-indigo-900,
+          .single-report-card .bg-indigo-50,
+          .single-report-card .bg-slate-50,
+          .single-report-card .bg-slate-100,
+          .single-report-card .bg-blue-50,
+          .single-report-card .bg-purple-50,
+          .single-report-card .bg-emerald-50 {
+            print-color-adjust: exact !important;
+            -webkit-print-color-adjust: exact !important;
+          }
+        }
+      `}</style>
+
+      {/* Filters and Action Panel */}
+      <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Official Student Report Cards
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Select the academic session, term and class to view or print results.
             </p>
           </div>
 
@@ -491,10 +631,11 @@ export default function ReportCardView() {
               <button
                 type="button"
                 onClick={() => setViewMode('single')}
-                className={`py-1 text-xs font-semibold rounded-md transition-colors ${viewMode === 'single'
+                className={`py-1 text-xs font-semibold rounded-md transition-colors ${
+                  viewMode === 'single'
                     ? 'bg-white text-indigo-700 shadow-2xs'
                     : 'text-slate-600'
-                  }`}
+                }`}
               >
                 Individual
               </button>
@@ -502,10 +643,11 @@ export default function ReportCardView() {
               <button
                 type="button"
                 onClick={() => setViewMode('bulk')}
-                className={`py-1 text-xs font-semibold rounded-md transition-colors ${viewMode === 'bulk'
+                className={`py-1 text-xs font-semibold rounded-md transition-colors ${
+                  viewMode === 'bulk'
                     ? 'bg-white text-indigo-700 shadow-2xs'
                     : 'text-slate-600'
-                  }`}
+                }`}
               >
                 Class (Bulk)
               </button>
@@ -572,10 +714,11 @@ export default function ReportCardView() {
                     onClick={() =>
                       handleToggleBulkSelect(r.student.id)
                     }
-                    className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${isSelected
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
+                      isSelected
                         ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
                         : 'bg-slate-50 border-slate-200 text-slate-400'
-                      }`}
+                    }`}
                   >
                     {r.student.lastName}{' '}
                     {r.student.firstName.charAt(0)}.
@@ -651,10 +794,7 @@ export default function ReportCardView() {
                 key={student.id}
                 className="overflow-x-auto w-full pb-4 print:overflow-visible"
               >
-                <div
-                  className="single-report-card page-break bg-white border border-slate-300 shadow-md rounded-xl p-5 sm:p-8 min-w-[650px] sm:min-w-0 max-w-[850px] mx-auto text-slate-900 transition-all print:border-none print:shadow-none print:p-0 print:m-0 print:max-w-none print:min-w-0"
-                  style={{ minHeight: '1050px' }}
-                >
+                <div className="single-report-card page-break bg-white border border-slate-300 shadow-md rounded-xl p-5 sm:p-8 min-w-[650px] sm:min-w-0 max-w-[850px] mx-auto text-slate-900 transition-all print:border-none print:shadow-none print:p-0 print:m-0 print:max-w-none print:min-w-0">
                   {/* 1. School Header */}
                   <div className="border-b-2 border-indigo-900 pb-3 flex items-center justify-between gap-4">
                     <div className="w-20 h-20 relative shrink-0 rounded-full overflow-hidden border border-slate-200 flex items-center justify-center bg-slate-50">
@@ -879,7 +1019,8 @@ export default function ReportCardView() {
 
                               <td className="p-1 border border-slate-300 text-center font-black">
                                 <span
-                                  className={`inline-block px-1 rounded text-[10px] ${sc.grade === 'A'
+                                  className={`inline-block px-1 rounded text-[10px] ${
+                                    sc.grade === 'A'
                                       ? 'text-emerald-800'
                                       : sc.grade === 'B'
                                         ? 'text-blue-800'
@@ -890,7 +1031,7 @@ export default function ReportCardView() {
                                             : sc.grade === 'E'
                                               ? 'text-orange-800'
                                               : 'text-rose-700'
-                                    }`}
+                                  }`}
                                 >
                                   {sc.grade}
                                 </span>
@@ -1114,7 +1255,9 @@ export default function ReportCardView() {
 
                         <strong className="text-indigo-800">
                           {Number(metaInfo.nextTermFees || 0) > 0
-                            ? `₦${Number(metaInfo.nextTermFees).toLocaleString('en-NG')}`
+                            ? `₦${Number(
+                                metaInfo.nextTermFees
+                              ).toLocaleString('en-NG')}`
                             : 'To be announced'}
                         </strong>
                       </div>
