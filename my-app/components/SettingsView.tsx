@@ -28,13 +28,42 @@ interface SettingsViewProps {
   onSchoolUpdated?: () => void;
 }
 
+interface AcademicSessionOption {
+  id: string;
+  name: string;
+  isCurrent: boolean;
+  startDate: string;
+  endDate: string;
+}
+
+interface AcademicTermOption {
+  id: string;
+  sessionId: string;
+  name: string;
+  isCurrent: boolean;
+  nextTermBegins: string;
+  nextTermFees: number;
+  isLocked: boolean;
+  totalSchoolDays: number;
+}
+
 export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
-  const [activeTab, setActiveTab] = useState<'school' | 'grading' | 'staff' | 'backup'>('school');
+  const [activeTab, setActiveTab] = useState<
+    'school' | 'grading' | 'fees' | 'staff' | 'backup'
+  >('school');
+
   const [school, setSchool] = useState<School | null>(null);
   const [gradingScale, setGradingScale] = useState<GradeScaleItem[]>([]);
   const [stats, setStats] = useState<any>({});
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+
+  // Academic session and fee settings
+  const [academicSessions, setAcademicSessions] = useState<AcademicSessionOption[]>([]);
+  const [academicTerms, setAcademicTerms] = useState<AcademicTermOption[]>([]);
+  const [selectedTermId, setSelectedTermId] = useState('');
+  const [feeAmount, setFeeAmount] = useState('');
+  const [feeSaving, setFeeSaving] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -52,27 +81,56 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
   const [modalError, setModalError] = useState('');
   const [modalSaving, setModalSaving] = useState(false);
 
+  // Load all settings, staff, classes and academic terms.
   const loadSettings = async () => {
     try {
       setLoading(true);
 
-      const [setRes, clsRes, usrRes] = await Promise.all([
+      const [setRes, clsRes, usrRes, sessionsRes] = await Promise.all([
         fetch('/api/settings'),
         fetch('/api/classes'),
         fetch('/api/users'),
+        fetch('/api/sessions'),
       ]);
 
       const setData = await setRes.json();
       const clsData = await clsRes.json();
       const usrData = await usrRes.json();
+      const sessionsData = await sessionsRes.json();
 
       if (setData.school) setSchool(setData.school);
       if (setData.gradingScale) setGradingScale(setData.gradingScale);
       if (setData.stats) setStats(setData.stats);
       if (clsData.classes) setClasses(clsData.classes);
       if (usrData.users) setUsers(usrData.users);
+
+      if (sessionsRes.ok) {
+        const loadedSessions: AcademicSessionOption[] =
+          sessionsData.sessions || [];
+
+        const loadedTerms: AcademicTermOption[] =
+          sessionsData.terms || [];
+
+        setAcademicSessions(loadedSessions);
+        setAcademicTerms(loadedTerms);
+
+        const currentTerm = sessionsData.currentTerm;
+
+        if (currentTerm) {
+          setSelectedTermId(currentTerm.id);
+          setFeeAmount(String(currentTerm.nextTermFees || 0));
+        } else {
+          setSelectedTermId('');
+          setFeeAmount('');
+        }
+      } else {
+        console.error(
+          'Failed to load academic sessions:',
+          sessionsData.error
+        );
+      }
     } catch (err) {
-      console.error(err);
+      console.error('Settings loading error:', err);
     } finally {
       setLoading(false);
     }
@@ -81,6 +139,164 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
   useEffect(() => {
     loadSettings();
   }, []);
+
+  // Return the current and upcoming terms only.
+  const getAvailableFeeTerms = (): AcademicTermOption[] => {
+    const termOrder = [
+      'First Term',
+      'Second Term',
+      'Third Term',
+    ];
+
+    const orderedSessions = [...academicSessions].sort((a, b) => {
+      const dateA = a.startDate || a.name;
+      const dateB = b.startDate || b.name;
+
+      return dateA.localeCompare(dateB);
+    });
+
+    if (orderedSessions.length === 0) return [];
+
+    let currentSessionIndex = orderedSessions.findIndex(
+      (session) => session.isCurrent
+    );
+
+    if (currentSessionIndex === -1) {
+      currentSessionIndex = 0;
+    }
+
+    const currentSession = orderedSessions[currentSessionIndex];
+
+    const currentSessionTerms = academicTerms.filter(
+      (term) => term.sessionId === currentSession.id
+    );
+
+    const currentTerm =
+      currentSessionTerms.find((term) => term.isCurrent) ||
+      [...currentSessionTerms].sort(
+        (a, b) =>
+          termOrder.indexOf(a.name) - termOrder.indexOf(b.name)
+      )[0];
+
+    return academicTerms
+      .filter((term) => {
+        const sessionIndex = orderedSessions.findIndex(
+          (session) => session.id === term.sessionId
+        );
+
+        // Exclude previous academic sessions.
+        if (sessionIndex < currentSessionIndex) return false;
+
+        // Include every term in an upcoming academic session.
+        if (sessionIndex > currentSessionIndex) return true;
+
+        // If there is no current term, include the current session.
+        if (!currentTerm) return true;
+
+        // In the current session, include the current term and later terms.
+        return (
+          termOrder.indexOf(term.name) >=
+          termOrder.indexOf(currentTerm.name)
+        );
+      })
+      .sort((a, b) => {
+        const sessionA = orderedSessions.findIndex(
+          (session) => session.id === a.sessionId
+        );
+
+        const sessionB = orderedSessions.findIndex(
+          (session) => session.id === b.sessionId
+        );
+
+        if (sessionA !== sessionB) {
+          return sessionA - sessionB;
+        }
+
+        return (
+          termOrder.indexOf(a.name) - termOrder.indexOf(b.name)
+        );
+      });
+  };
+
+  // Change the selected term and display its saved fee.
+  const handleFeeTermChange = (termId: string) => {
+    setSelectedTermId(termId);
+
+    const selectedTerm = academicTerms.find(
+      (term) => term.id === termId
+    );
+
+    setFeeAmount(
+      selectedTerm ? String(selectedTerm.nextTermFees || 0) : ''
+    );
+  };
+
+  // Save school fees against the selected academic term.
+  const handleSaveFees = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (!selectedTermId) {
+      setNotification('Please select an academic term.');
+      return;
+    }
+
+    if (feeAmount.trim() === '') {
+      setNotification('Please enter the school fee amount.');
+      return;
+    }
+
+    const amount = Number(feeAmount);
+
+    if (!Number.isFinite(amount) || amount < 0) {
+      setNotification('Please enter a valid school fee amount.');
+      return;
+    }
+
+    try {
+      setFeeSaving(true);
+      setNotification(null);
+
+      const res = await fetch('/api/sessions', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'update_term',
+          termId: selectedTermId,
+          nextTermFees: amount,
+        }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok || !data.success) {
+        setNotification(
+          data.error || 'Failed to save school fees.'
+        );
+        return;
+      }
+
+      setAcademicTerms((previous) =>
+        previous.map((term) =>
+          term.id === selectedTermId
+            ? { ...term, nextTermFees: amount }
+            : term
+        )
+      );
+
+      setNotification(
+        `School fees of ₦${amount.toLocaleString('en-NG')} saved successfully!`
+      );
+    } catch (error) {
+      console.error('Save school fees error:', error);
+      setNotification(
+        'Failed to save school fees. Please try again.'
+      );
+    } finally {
+      setFeeSaving(false);
+    }
+  };
 
   const handleSaveSchool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,8 +317,13 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
       const data = await res.json();
 
       if (data.success) {
-        setNotification('School profile and branding updated successfully!');
+        setNotification(
+          'School profile and branding updated successfully!'
+        );
+
         if (onSchoolUpdated) onSchoolUpdated();
+      } else {
+        setNotification(data.error || 'Failed to update school profile.');
       }
     } catch (err) {
       alert('Failed to update school profile');
@@ -130,6 +351,8 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
 
       if (data.success) {
         setNotification('Grading scale updated successfully!');
+      } else {
+        setNotification(data.error || 'Failed to update grading scale.');
       }
     } catch (err) {
       alert('Failed to update grading scale');
@@ -183,7 +406,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
     const cleanName = modalFullName.trim();
 
     if (!cleanName || !cleanEmail) {
-      setModalError('Full name and personal email are required.');
+      setModalError(
+        'Full name and personal email are required.'
+      );
       return;
     }
 
@@ -201,14 +426,18 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
             role: modalRole,
             assignedClassId: modalClassId || null,
             phone: modalPhone.trim(),
-            password: modalPassword ? modalPassword.trim() : undefined,
+            password: modalPassword
+              ? modalPassword.trim()
+              : undefined,
           }),
         });
 
         const data = await res.json();
 
         if (!res.ok || !data.success) {
-          setModalError(data.error || 'Failed to update staff account.');
+          setModalError(
+            data.error || 'Failed to update staff account.'
+          );
           return;
         }
 
@@ -232,7 +461,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
         const data = await res.json();
 
         if (!res.ok || !data.success) {
-          setModalError(data.error || 'Failed to create staff account.');
+          setModalError(
+            data.error || 'Failed to create staff account.'
+          );
           return;
         }
 
@@ -257,7 +488,11 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
   ) => {
     const action = status === 'active' ? 'approve' : 'reject';
 
-    if (!confirm(`Are you sure you want to ${action} ${user.fullName}?`)) {
+    if (
+      !confirm(
+        `Are you sure you want to ${action} ${user.fullName}?`
+      )
+    ) {
       return;
     }
 
@@ -274,7 +509,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        setNotification(data.error || `Failed to ${action} staff account.`);
+        setNotification(
+          data.error || `Failed to ${action} staff account.`
+        );
         return;
       }
 
@@ -287,7 +524,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
       await loadSettings();
     } catch (error) {
       console.error(error);
-      setNotification(`Could not ${action} staff account. Please try again.`);
+      setNotification(
+        `Could not ${action} staff account. Please try again.`
+      );
     }
   };
 
@@ -312,10 +551,14 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
         const a = document.createElement('a');
 
         a.href = url;
-        a.download = `School_System_Backup_${new Date().toISOString().split('T')[0]}.json`;
-        a.click();
+        a.download = `School_System_Backup_${new Date()
+          .toISOString()
+          .split('T')[0]}.json`;
 
+        a.click();
         URL.revokeObjectURL(url);
+      } else {
+        alert(data.error || 'Backup failed');
       }
     } catch (err) {
       alert('Backup failed');
@@ -323,7 +566,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
   };
 
   // Restore Database from JSON
-  const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleRestoreFile = (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -354,7 +599,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
         const data = await res.json();
 
         if (data.success) {
-          alert('Database restored successfully! The page will now reload.');
+          alert(
+            'Database restored successfully! The page will now reload.'
+          );
           window.location.reload();
         } else {
           alert(data.error || 'Restore failed');
@@ -365,6 +612,7 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
     };
 
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   if (loading || !school) {
@@ -387,12 +635,15 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
             </h2>
 
             <p className="text-xs text-slate-500 mt-0.5">
-              Customize institution profile, grading scale thresholds, manage staff personal login accounts, and backup data.
+              Customize institution profile, grading scale thresholds,
+              manage staff personal login accounts, set school fees,
+              and backup data.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
+              type="button"
               onClick={() => setActiveTab('school')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 activeTab === 'school'
@@ -404,6 +655,7 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
             </button>
 
             <button
+              type="button"
               onClick={() => setActiveTab('grading')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 activeTab === 'grading'
@@ -415,6 +667,19 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
             </button>
 
             <button
+              type="button"
+              onClick={() => setActiveTab('fees')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'fees'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Next Term Fees
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('staff')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 activeTab === 'staff'
@@ -426,6 +691,7 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
             </button>
 
             <button
+              type="button"
               onClick={() => setActiveTab('backup')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 activeTab === 'backup'
@@ -443,6 +709,14 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
         <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl flex items-center space-x-2 text-xs font-semibold">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{notification}</span>
+          <button
+            type="button"
+            onClick={() => setNotification(null)}
+            className="ml-auto text-emerald-700 hover:text-emerald-900"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -464,7 +738,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               <input
                 type="text"
                 value={school.name}
-                onChange={(e) => setSchool({ ...school, name: e.target.value })}
+                onChange={(e) =>
+                  setSchool({ ...school, name: e.target.value })
+                }
                 required
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900 font-bold"
               />
@@ -477,7 +753,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               <input
                 type="text"
                 value={school.motto}
-                onChange={(e) => setSchool({ ...school, motto: e.target.value })}
+                onChange={(e) =>
+                  setSchool({ ...school, motto: e.target.value })
+                }
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900"
               />
             </div>
@@ -489,7 +767,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               <input
                 type="text"
                 value={school.address}
-                onChange={(e) => setSchool({ ...school, address: e.target.value })}
+                onChange={(e) =>
+                  setSchool({ ...school, address: e.target.value })
+                }
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900"
               />
             </div>
@@ -501,7 +781,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               <input
                 type="text"
                 value={school.phone}
-                onChange={(e) => setSchool({ ...school, phone: e.target.value })}
+                onChange={(e) =>
+                  setSchool({ ...school, phone: e.target.value })
+                }
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900"
               />
             </div>
@@ -513,7 +795,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               <input
                 type="email"
                 value={school.email}
-                onChange={(e) => setSchool({ ...school, email: e.target.value })}
+                onChange={(e) =>
+                  setSchool({ ...school, email: e.target.value })
+                }
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900"
               />
             </div>
@@ -526,7 +810,10 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                 type="text"
                 value={school.headTeacherName}
                 onChange={(e) =>
-                  setSchool({ ...school, headTeacherName: e.target.value })
+                  setSchool({
+                    ...school,
+                    headTeacherName: e.target.value,
+                  })
                 }
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900"
               />
@@ -540,7 +827,10 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                 type="text"
                 value={school.principalName || ''}
                 onChange={(e) =>
-                  setSchool({ ...school, principalName: e.target.value })
+                  setSchool({
+                    ...school,
+                    principalName: e.target.value,
+                  })
                 }
                 className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900"
               />
@@ -554,7 +844,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               className="flex items-center space-x-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-lg text-xs font-semibold shadow-xs transition-colors"
             >
               <Save className="w-4 h-4" />
-              <span>{saving ? 'Saving Changes...' : 'Save School Profile'}</span>
+              <span>
+                {saving ? 'Saving Changes...' : 'Save School Profile'}
+              </span>
             </button>
           </div>
         </form>
@@ -603,7 +895,11 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                         max="100"
                         value={item.minScore}
                         onChange={(e) =>
-                          handleScaleChange(idx, 'minScore', Number(e.target.value))
+                          handleScaleChange(
+                            idx,
+                            'minScore',
+                            Number(e.target.value)
+                          )
                         }
                         className="w-20 bg-slate-50 border border-slate-300 rounded px-2 py-1 font-bold text-center"
                       />
@@ -616,7 +912,11 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                         max="100"
                         value={item.maxScore}
                         onChange={(e) =>
-                          handleScaleChange(idx, 'maxScore', Number(e.target.value))
+                          handleScaleChange(
+                            idx,
+                            'maxScore',
+                            Number(e.target.value)
+                          )
                         }
                         className="w-20 bg-slate-50 border border-slate-300 rounded px-2 py-1 font-bold text-center"
                       />
@@ -627,7 +927,11 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                         type="text"
                         value={item.remark}
                         onChange={(e) =>
-                          handleScaleChange(idx, 'remark', e.target.value)
+                          handleScaleChange(
+                            idx,
+                            'remark',
+                            e.target.value
+                          )
                         }
                         className="w-36 bg-slate-50 border border-slate-300 rounded px-2 py-1 font-semibold"
                       />
@@ -638,7 +942,11 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                         type="text"
                         value={item.description || ''}
                         onChange={(e) =>
-                          handleScaleChange(idx, 'description', e.target.value)
+                          handleScaleChange(
+                            idx,
+                            'description',
+                            e.target.value
+                          )
                         }
                         className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-600"
                       />
@@ -656,13 +964,128 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               className="flex items-center space-x-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-lg text-xs font-semibold shadow-xs transition-colors"
             >
               <Save className="w-4 h-4" />
-              <span>{saving ? 'Saving...' : 'Save Grading Scale'}</span>
+              <span>
+                {saving ? 'Saving...' : 'Save Grading Scale'}
+              </span>
             </button>
           </div>
         </form>
       )}
 
-      {/* Tab 3: Staff Accounts & Personal Logins */}
+      {/* Tab 3: Next Term Fees */}
+      {activeTab === 'fees' && (
+        <form
+          onSubmit={handleSaveFees}
+          className="bg-white rounded-xl shadow-xs border border-slate-200 p-6 space-y-5 text-xs"
+        >
+          <div className="border-b border-slate-100 pb-3">
+            <h3 className="text-sm font-bold text-slate-900">
+              Next Term School Fees
+            </h3>
+
+            <p className="text-slate-500 mt-1">
+              Set the school fees for the current or upcoming academic term.
+              This amount applies to all Nursery and Primary pupils.
+            </p>
+          </div>
+
+          {getAvailableFeeTerms().length === 0 ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-800">
+              No current or upcoming academic terms are available.
+              Please create an academic session and its terms first.
+            </div>
+          ) : (
+            <div className="max-w-xl space-y-4">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Select Academic Term
+                </label>
+
+                <select
+                  value={selectedTermId}
+                  onChange={(e) =>
+                    handleFeeTermChange(e.target.value)
+                  }
+                  required
+                  className="w-full bg-slate-50 border border-slate-300 rounded-lg p-3 text-slate-900 font-semibold"
+                >
+                  <option value="">Select a term</option>
+
+                  {getAvailableFeeTerms().map((term) => {
+                    const session = academicSessions.find(
+                      (item) => item.id === term.sessionId
+                    );
+
+                    return (
+                      <option key={term.id} value={term.id}>
+                        {session?.name || 'Academic Session'} - {term.name}
+                        {term.isCurrent ? ' (Current)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  School Fees (₦)
+                </label>
+
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={feeAmount}
+                  onChange={(e) => setFeeAmount(e.target.value)}
+                  required
+                  placeholder="Enter school fees"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-lg p-3 text-slate-900 font-bold text-lg"
+                />
+
+                <p className="text-slate-500 mt-1">
+                  The same fee will apply to Nursery and Primary.
+                </p>
+              </div>
+
+              {selectedTermId && (
+                <div className="bg-indigo-50 border border-indigo-100 rounded-lg p-3">
+                  <p className="text-indigo-900 font-semibold">
+                    Previously saved fee for this term
+                  </p>
+
+                  <p className="text-xl font-black text-indigo-700 mt-1">
+                    ₦
+                    {(
+                      academicTerms.find(
+                        (term) => term.id === selectedTermId
+                      )?.nextTermFees || 0
+                    ).toLocaleString('en-NG')}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="pt-4 border-t border-slate-100 flex justify-end">
+            <button
+              type="submit"
+              disabled={
+                feeSaving ||
+                !selectedTermId ||
+                getAvailableFeeTerms().length === 0
+              }
+              className="flex items-center space-x-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg text-xs font-semibold shadow-xs transition-colors"
+            >
+              <Save className="w-4 h-4" />
+              <span>
+                {feeSaving ? 'Saving Fees...' : 'Save School Fees'}
+              </span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Tab 4: Staff Accounts & Personal Logins */}
       {activeTab === 'staff' && (
         <div className="bg-white rounded-xl shadow-xs border border-slate-200 p-6 space-y-5 text-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-3">
@@ -678,6 +1101,7 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
             </div>
 
             <button
+              type="button"
               onClick={handleOpenAddUser}
               className="flex items-center space-x-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-lg font-semibold shadow-xs transition-colors self-start sm:self-auto"
             >
@@ -722,10 +1146,14 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                           {u.fullName}
                         </p>
 
-                        <p className="text-slate-600 mt-1">{u.email}</p>
+                        <p className="text-slate-600 mt-1">
+                          {u.email}
+                        </p>
 
                         {u.phone && (
-                          <p className="text-slate-500 mt-1">{u.phone}</p>
+                          <p className="text-slate-500 mt-1">
+                            {u.phone}
+                          </p>
                         )}
 
                         <p className="text-[10px] text-amber-700 mt-1 font-semibold">
@@ -736,7 +1164,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => handleStaffApproval(u, 'active')}
+                          onClick={() =>
+                            handleStaffApproval(u, 'active')
+                          }
                           className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
                         >
                           Approve
@@ -744,7 +1174,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
 
                         <button
                           type="button"
-                          onClick={() => handleStaffApproval(u, 'rejected')}
+                          onClick={() =>
+                            handleStaffApproval(u, 'rejected')
+                          }
                           className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold"
                         >
                           Reject
@@ -778,17 +1210,20 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
 
                   return (
                     <tr key={u.id} className="hover:bg-slate-50">
-                      <td className="py-3 px-3 font-bold text-slate-900 flex items-center space-x-2">
-                        <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-[11px]">
-                          {u.fullName.charAt(0)}
+                      <td className="py-3 px-3 font-bold text-slate-900">
+                        <div className="flex items-center space-x-2">
+                          <div className="w-7 h-7 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-[11px]">
+                            {u.fullName.charAt(0)}
+                          </div>
+                          <span>{u.fullName}</span>
                         </div>
-                        <span>{u.fullName}</span>
                       </td>
 
                       <td className="py-3 px-3">
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            u.role === 'school_admin' || u.role === 'super_admin'
+                            u.role === 'school_admin' ||
+                            u.role === 'super_admin'
                               ? 'bg-purple-100 text-purple-800'
                               : u.role === 'head_teacher'
                                 ? 'bg-indigo-100 text-indigo-800'
@@ -826,6 +1261,7 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
 
                       <td className="py-3 px-3 text-right">
                         <button
+                          type="button"
                           onClick={() => handleOpenEditUser(u)}
                           className="inline-flex items-center space-x-1 px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 rounded-md font-semibold text-[11px] transition-colors"
                         >
@@ -842,7 +1278,7 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
         </div>
       )}
 
-      {/* Tab 4: Database & Backup */}
+      {/* Tab 5: Database & Backup */}
       {activeTab === 'backup' && (
         <div className="space-y-6">
           {/* System Statistics */}
@@ -904,10 +1340,13 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               </div>
 
               <p className="text-slate-500">
-                Safely export the entire school database (pupils, grades, conduct, broadsheets, and settings) into a single, portable JSON backup file.
+                Safely export the entire school database (pupils, grades,
+                conduct, broadsheets, and settings) into a single,
+                portable JSON backup file.
               </p>
 
               <button
+                type="button"
                 onClick={handleDownloadBackup}
                 className="w-full flex items-center justify-center space-x-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg shadow-xs transition-colors"
               >
@@ -925,7 +1364,8 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               </div>
 
               <p className="text-slate-500">
-                Restore student records, classes, and marks from a previously exported backup file.
+                Restore student records, classes, and marks from a
+                previously exported backup file.
               </p>
 
               <label className="w-full flex items-center justify-center space-x-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold py-2.5 rounded-lg border border-slate-300 transition-colors cursor-pointer">
@@ -958,6 +1398,7 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               </h3>
 
               <button
+                type="button"
                 onClick={() => setShowUserModal(false)}
                 className="text-slate-400 hover:text-white"
               >
@@ -965,7 +1406,10 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
               </button>
             </div>
 
-            <form onSubmit={handleSaveUser} className="p-5 space-y-4 text-xs">
+            <form
+              onSubmit={handleSaveUser}
+              className="p-5 space-y-4 text-xs"
+            >
               {modalError && (
                 <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg flex items-center space-x-1.5">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -980,7 +1424,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                 <input
                   type="text"
                   value={modalFullName}
-                  onChange={(e) => setModalFullName(e.target.value)}
+                  onChange={(e) =>
+                    setModalFullName(e.target.value)
+                  }
                   required
                   placeholder="e.g. Miss Helen Daniel"
                   className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-hidden font-bold"
@@ -997,7 +1443,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                 <input
                   type="email"
                   value={modalEmail}
-                  onChange={(e) => setModalEmail(e.target.value)}
+                  onChange={(e) =>
+                    setModalEmail(e.target.value)
+                  }
                   required
                   placeholder="e.g. helen.daniel@yahoo.com or gmail.com"
                   className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-hidden font-medium"
@@ -1011,13 +1459,23 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                   </label>
                   <select
                     value={modalRole}
-                    onChange={(e) => setModalRole(e.target.value)}
+                    onChange={(e) =>
+                      setModalRole(e.target.value)
+                    }
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900 font-semibold"
                   >
-                    <option value="class_teacher">Class Teacher</option>
-                    <option value="subject_teacher">Subject Teacher</option>
-                    <option value="head_teacher">Head Teacher</option>
-                    <option value="school_admin">School Admin</option>
+                    <option value="class_teacher">
+                      Class Teacher
+                    </option>
+                    <option value="subject_teacher">
+                      Subject Teacher
+                    </option>
+                    <option value="head_teacher">
+                      Head Teacher
+                    </option>
+                    <option value="school_admin">
+                      School Admin
+                    </option>
                   </select>
                 </div>
 
@@ -1027,7 +1485,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                   </label>
                   <select
                     value={modalClassId}
-                    onChange={(e) => setModalClassId(e.target.value)}
+                    onChange={(e) =>
+                      setModalClassId(e.target.value)
+                    }
                     className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900 font-semibold"
                   >
                     <option value="">None / All Classes</option>
@@ -1047,7 +1507,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                 <input
                   type="tel"
                   value={modalPhone}
-                  onChange={(e) => setModalPhone(e.target.value)}
+                  onChange={(e) =>
+                    setModalPhone(e.target.value)
+                  }
                   placeholder="e.g. 08034445555"
                   className="w-full bg-slate-50 border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-hidden"
                 />
@@ -1062,7 +1524,9 @@ export default function SettingsView({ onSchoolUpdated }: SettingsViewProps) {
                 <input
                   type="password"
                   value={modalPassword}
-                  onChange={(e) => setModalPassword(e.target.value)}
+                  onChange={(e) =>
+                    setModalPassword(e.target.value)
+                  }
                   required={!editingUser}
                   placeholder={
                     editingUser

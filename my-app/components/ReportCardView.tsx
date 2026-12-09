@@ -115,15 +115,14 @@ export default function ReportCardView() {
       if (data.reportCards) {
         setReportCards(data.reportCards);
         setSchool(data.school || null);
-
         setMetaInfo({
           sessionName: data.sessionName,
           termName: data.termName,
           nextTermBegins: data.nextTermBegins,
+          nextTermFees: Number(data.nextTermFees || 0),
           totalSchoolDays: data.totalSchoolDays,
           gradingScale: data.gradingScale,
         });
-
         if (data.reportCards.length > 0) {
           if (
             !selectedStudentId ||
@@ -174,11 +173,11 @@ export default function ReportCardView() {
 
       const cardsToRender = singleOnly
         ? reportCards.filter(
-            r => r.student.id === selectedStudentId
-          )
+          r => r.student.id === selectedStudentId
+        )
         : reportCards.filter(
-            r => selectedBulkIds.includes(r.student.id)
-          );
+          r => selectedBulkIds.includes(r.student.id)
+        );
 
       if (cardsToRender.length === 0) {
         alert('No report cards selected.');
@@ -304,10 +303,9 @@ export default function ReportCardView() {
       const targetName =
         singleOnly && cardsToRender[0]
           ? `${cardsToRender[0].student.lastName}_${cardsToRender[0].student.firstName}`
-          : `${
-              classes.find(c => c.id === selectedClass)?.name ||
-              'Class'
-            }_Report_Cards`;
+          : `${classes.find(c => c.id === selectedClass)?.name ||
+          'Class'
+          }_Report_Cards`;
 
       const safeTargetName = targetName.replace(
         /[<>:"\/\\|?*]/g,
@@ -356,11 +354,11 @@ export default function ReportCardView() {
   const activeReports =
     viewMode === 'single'
       ? reportCards.filter(
-          r => r.student.id === selectedStudentId
-        )
+        r => r.student.id === selectedStudentId
+      )
       : reportCards.filter(
-          r => selectedBulkIds.includes(r.student.id)
-        );
+        r => selectedBulkIds.includes(r.student.id)
+      );
 
   return (
     <div className="space-y-6">
@@ -493,11 +491,10 @@ export default function ReportCardView() {
               <button
                 type="button"
                 onClick={() => setViewMode('single')}
-                className={`py-1 text-xs font-semibold rounded-md transition-colors ${
-                  viewMode === 'single'
+                className={`py-1 text-xs font-semibold rounded-md transition-colors ${viewMode === 'single'
                     ? 'bg-white text-indigo-700 shadow-2xs'
                     : 'text-slate-600'
-                }`}
+                  }`}
               >
                 Individual
               </button>
@@ -505,11 +502,10 @@ export default function ReportCardView() {
               <button
                 type="button"
                 onClick={() => setViewMode('bulk')}
-                className={`py-1 text-xs font-semibold rounded-md transition-colors ${
-                  viewMode === 'bulk'
+                className={`py-1 text-xs font-semibold rounded-md transition-colors ${viewMode === 'bulk'
                     ? 'bg-white text-indigo-700 shadow-2xs'
                     : 'text-slate-600'
-                }`}
+                  }`}
               >
                 Class (Bulk)
               </button>
@@ -576,11 +572,10 @@ export default function ReportCardView() {
                     onClick={() =>
                       handleToggleBulkSelect(r.student.id)
                     }
-                    className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${
-                      isSelected
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium border transition-colors ${isSelected
                         ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
                         : 'bg-slate-50 border-slate-200 text-slate-400'
-                    }`}
+                      }`}
                   >
                     {r.student.lastName}{' '}
                     {r.student.firstName.charAt(0)}.
@@ -884,8 +879,7 @@ export default function ReportCardView() {
 
                               <td className="p-1 border border-slate-300 text-center font-black">
                                 <span
-                                  className={`inline-block px-1 rounded text-[10px] ${
-                                    sc.grade === 'A'
+                                  className={`inline-block px-1 rounded text-[10px] ${sc.grade === 'A'
                                       ? 'text-emerald-800'
                                       : sc.grade === 'B'
                                         ? 'text-blue-800'
@@ -896,7 +890,7 @@ export default function ReportCardView() {
                                             : sc.grade === 'E'
                                               ? 'text-orange-800'
                                               : 'text-rose-700'
-                                  }`}
+                                    }`}
                                 >
                                   {sc.grade}
                                 </span>
@@ -1112,6 +1106,16 @@ export default function ReportCardView() {
                         <strong className="text-indigo-800">
                           {metaInfo.nextTermBegins ||
                             'To be announced'}
+                        </strong>
+                      </div>
+
+                      <div className="flex justify-between text-[11px]">
+                        <span>Next Term School Fees:</span>
+
+                        <strong className="text-indigo-800">
+                          {Number(metaInfo.nextTermFees || 0) > 0
+                            ? `₦${Number(metaInfo.nextTermFees).toLocaleString('en-NG')}`
+                            : 'To be announced'}
                         </strong>
                       </div>
 

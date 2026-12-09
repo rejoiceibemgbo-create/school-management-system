@@ -125,6 +125,7 @@ export async function GET(request: NextRequest) {
       name: t.name,
       isCurrent: t.is_current,
       nextTermBegins: t.next_term_begins || '',
+      nextTermFees: Number(t.next_term_fees || 0),
       isLocked: Boolean(t.is_locked),
       totalSchoolDays: Number(t.total_school_days || 60),
     }));
@@ -239,6 +240,7 @@ export async function POST(request: NextRequest) {
       name,
       is_current: index === 0 && isCurrent,
       next_term_begins: '',
+      next_term_fees: 0,
       is_locked: false,
       total_school_days: 60,
     }));
@@ -292,6 +294,7 @@ export async function PUT(request: NextRequest) {
       termId,
       isLocked,
       nextTermBegins,
+      nextTermFees,
     } = body;
 
     const sessionIds = await getSchoolSessionIds();
@@ -391,6 +394,19 @@ export async function PUT(request: NextRequest) {
 
       if (nextTermBegins !== undefined) {
         updates.next_term_begins = nextTermBegins;
+      }
+
+      if (nextTermFees !== undefined) {
+        const fees = Number(nextTermFees);
+
+        if (!Number.isFinite(fees) || fees < 0) {
+          return NextResponse.json(
+            { error: 'Please enter a valid school fee amount.' },
+            { status: 400 }
+          );
+        }
+
+        updates.next_term_fees = fees;
       }
 
       if (Object.keys(updates).length === 0) {

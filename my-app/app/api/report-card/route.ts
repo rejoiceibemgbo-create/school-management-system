@@ -403,6 +403,7 @@ export async function GET(request: NextRequest) {
         .eq('id', sessionId)
         .maybeSingle(),
 
+      // academic_terms does not have a school_id column.
       supabase
         .from('academic_terms')
         .select('*')
@@ -459,7 +460,8 @@ export async function GET(request: NextRequest) {
         .eq('school_id', SCHOOL_ID)
         .eq('class_id', targetClassId)
         .eq('session_id', sessionId)
-        .eq('term_id', termId),
+        .eq('term_id', termId)
+        .order('updated_at', { ascending: false }),
 
       supabase
         .from('grading_scale')
@@ -565,7 +567,6 @@ export async function GET(request: NextRequest) {
           )
         : 0;
 
-      // Calculate overall grade directly using the school's grading rules.
       const overallGrade = calculateOverallGrade(averageScore);
 
       const conduct = conductRecords.find(
@@ -661,6 +662,12 @@ export async function GET(request: NextRequest) {
       totalSchoolDays: Number(
         termRes.data.total_school_days || 60
       ),
+
+      // School fees saved for this exact academic term.
+      nextTermFees: Number(
+        termRes.data.next_term_fees || 0
+      ),
+
       gradingScale: gradingScale.map((item) => ({
         id: item.id,
         grade: item.grade,
